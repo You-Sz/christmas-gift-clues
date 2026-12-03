@@ -6,7 +6,7 @@ function config(){
   const value=await r.json() as Configuration;
   if(typeof value.scriptUrl!=="string")throw new Error("網站設定無效。");
   return value;
- });
+ }).catch(error=>{configPromise=undefined;throw error;});
 }
 export async function backendConfigured(){const c=await config();return /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(c.scriptUrl);}
 export async function siteFetch(path:string,init:RequestInit={}):Promise<Response>{
@@ -33,7 +33,12 @@ export async function siteFetch(path:string,init:RequestInit={}):Promise<Respons
 
 export async function participantNamesSupported(){
  const c=await config();if(!await backendConfigured())return false;
- const response=await fetch(c.scriptUrl,{credentials:"omit",redirect:"follow",cache:"no-store"});
- const value=await response.json() as {features?:{participantNames?:boolean}};
- return value.features?.participantNames===true;
+ const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),15000);
+ try {
+  const response=await fetch(c.scriptUrl,{credentials:"omit",redirect:"follow",cache:"no-store",signal:controller.signal});
+  if(!response.ok)throw new Error("暫時無法連上儲存服務。");
+  const value=await response.json() as {features?:{participantNames?:boolean};ready?:boolean};
+  if(typeof value.ready!=="boolean")throw new Error("儲存服務回應異常。");
+  return value.ready&&value.features?.participantNames===true;
+ }finally{clearTimeout(timer);}
 }

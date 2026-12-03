@@ -8,3 +8,5 @@
 .configuration-notice{font-size:14px;padding:14px;background:#fff3d7;border:1px solid #e7c884;border-radius:8px;color:#70521b}
 
 .participant-card{padding:20px;background:#edf2e9;border-radius:10px;margin-bottom:24px}.participant-card>span{display:block;font-size:14px;color:var(--muted)}.participant-card>strong{display:block;font-size:23px;margin:8px 0;overflow-wrap:anywhere}.participant-card p{font-size:14px;margin:6px 0}.participant-card .participant-note{font-size:13px;color:var(--muted);line-height:1.8}
+
+.connection-loading{font-size:14px;color:var(--muted);margin:0 0 18px}.configuration-notice>p{margin:0 0 12px}
