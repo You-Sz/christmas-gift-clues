@@ -30,7 +30,7 @@ test('old identities migrate once while new surreal identities persist',()=>{
  assert.equal(instance(local)().profile.id,updated.id);
  for(let i=0;i<30;i++){
   const profile=instance(storage())().profile;
-  assert.match(profile.name,/(吉伊卡哇|小八|烏薩奇|莫莫咖|栗子饅頭|海獺師傅|風獅爺|古本屋)・[0-9A-F]{8}$/);
+  assert.match(profile.name,/(吉伊卡哇|小八|烏薩奇|莫莫咖|栗子饅頭|海獺師傅|獅薩|古本屋)・[0-9A-F]{8}$/);
   assert.ok(profile.name.endsWith(profile.id.slice(0,8).toUpperCase()));
  }
 });
