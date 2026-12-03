@@ -17,3 +17,7 @@ export function getParticipant():{profile:Participant;persistent:boolean}{
  try{localStorage.setItem(STORAGE_KEY,JSON.stringify(memoryProfile));return {profile:memoryProfile,persistent:true};}
  catch{return {profile:memoryProfile,persistent:false};}
 }
+
+export function displayParticipantName(name:string|undefined):string {
+ return (name||"未分配名字（舊回覆）").replace(/・[0-9A-F]{8}$/i,"");
+}
