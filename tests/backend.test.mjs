@@ -75,7 +75,7 @@ function addEntrant(h,index,overrides={}){
 }
 test('only the host may inspect or start drawings; fewer than two entrants is rejected',()=>{
  const h=harness();
- for(const action of ['drawStatus','draw']){
+ for(const action of ['drawStatus','draw','redraw']){
   assert.equal(h.post({action}).httpStatus,401);
   assert.equal(h.post({action,adminKey:'wrong'}).httpStatus,401);
  }
@@ -124,4 +124,34 @@ test('damaged saved drawings are not silently replaced with another draw',()=>{
  h.sheets.get('交換禮物抽籤').data.pop();
  assert.equal(h.post({action:'draw',adminKey:key}).httpStatus,503);
  assert.equal(h.sheets.get('交換禮物抽籤').data.length,2);
+});
+
+test('host redraw uses the current roster, archives history, and retries do not redraw again',()=>{
+ const h=harness();addEntrant(h,1);addEntrant(h,2);addEntrant(h,3);
+ const initial=h.post({action:'draw',adminKey:key}).result;
+ addEntrant(h,4);
+ const request={action:'redraw',adminKey:key,id:crypto.randomUUID(),previousDrawId:initial.id};
+ const redrawn=h.post(request);
+ assert.equal(redrawn.httpStatus,200);assert.equal(redrawn.result.id,request.id);assert.equal(redrawn.result.pairs.length,4);assert.equal(redrawn.rosterChanged,false);
+ assert.ok(h.ctx.validPairs_(redrawn.result.pairs));
+ assert.equal(h.sheets.get('交換禮物抽籤').data.length,8);
+ assert.deepEqual(h.post(request).result,redrawn.result);assert.equal(h.sheets.get('交換禮物抽籤').data.length,8);
+ assert.deepEqual(h.post({action:'drawStatus',adminKey:key}).result,redrawn.result);
+ assert.deepEqual(h.post({action:'draw',adminKey:key}).result,redrawn.result);
+ const stale={...request,id:crypto.randomUUID()};
+ assert.equal(h.post(stale).httpStatus,409);assert.equal(h.sheets.get('交換禮物抽籤').data.length,8);
+ const next=h.post({...request,id:crypto.randomUUID(),previousDrawId:redrawn.result.id});
+ assert.equal(next.httpStatus,200);
+ assert.equal(h.post(request).httpStatus,409);
+ assert.equal(h.post({...request,id:initial.id,previousDrawId:next.result.id}).httpStatus,409);
+ assert.equal(h.messages.length,0);
+});
+test('redraw requires a valid current result and at least two submitted identities',()=>{
+ const h=harness();const request={action:'redraw',adminKey:key,id:crypto.randomUUID(),previousDrawId:crypto.randomUUID()};
+ assert.equal(h.post(request).httpStatus,409);
+ addEntrant(h,1);addEntrant(h,2);const initial=h.post({action:'draw',adminKey:key}).result;
+ assert.equal(h.post({...request,id:'invalid',previousDrawId:initial.id}).httpStatus,400);
+ h.sheets.get('禮物線索').data.pop();
+ assert.equal(h.post({...request,previousDrawId:initial.id}).httpStatus,400);
+ assert.equal(h.sheets.get('交換禮物抽籤').data.length,3);
 });

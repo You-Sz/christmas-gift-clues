@@ -54,7 +54,7 @@ function setup() {
 }
 
 function doGet() {
-  return reply_({service: 'christmas-gift-clues', ready: !!PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID'), features:{participantNames:true,drawing:true}});
+  return reply_({service: 'christmas-gift-clues', ready: !!PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID'), features:{participantNames:true,drawing:true,redraw:true}});
 }
 
 function doPost(event) {
@@ -66,10 +66,11 @@ function doPost(event) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) return reply_({error:'要求格式無效。'},400);
     if (!PropertiesService.getScriptProperties().getProperty('ADMIN_KEY_HASH')) return reply_({error:'主辦人尚未完成 Google 端設定。'},503);
     if (body.action === 'submit') return submit_(body);
-    if (!['list', 'mailStatus', 'sendSummary', 'drawStatus', 'draw'].includes(body.action)) return reply_({error:'無效的操作。'},400);
+    if (!['list', 'mailStatus', 'sendSummary', 'drawStatus', 'draw', 'redraw'].includes(body.action)) return reply_({error:'無效的操作。'},400);
     if (!authorized_(body.adminKey)) return reply_({error:'管理密碼不正確，請使用新試算表「主辦人設定」內的網站管理密碼。'},401);
     if (body.action === 'drawStatus') return withLock_(function(){return reply_(drawingState_());});
     if (body.action === 'draw') return draw_();
+    if (body.action === 'redraw') return redraw_(body);
     if (body.action === 'list') return reply_({features:{drawing:true},clues: withLock_(function () { return allReplies_().reverse().slice(0,5000); })});
     if (body.action === 'mailStatus') return reply_({configured:true,recipient:RECIPIENT,job:withLock_(latestJob_)});
     return sendSummary_(body);
@@ -205,8 +206,9 @@ function drawingSheet_() {
 function savedDrawing_() {
   const sheet=book_().getSheetByName(DRAWINGS);
   if(!sheet||sheet.getLastRow()<2)return null;
-  const rows=sheet.getRange(2,7,sheet.getLastRow()-1,1).getValues().map(function(row){return JSON.parse(row[0]);});
-  const first=rows[0];const expected=first.participantCount;
+  const history=sheet.getRange(2,7,sheet.getLastRow()-1,1).getValues().map(function(row){return JSON.parse(row[0]);});
+  const first=history[history.length-1];const expected=first.participantCount;
+  const rows=history.filter(function(row){return row.id===first.id;});
   const pairs=rows.map(function(row){return row.pair;});
   if(!Number.isInteger(expected)||expected<2||rows.length!==expected||rows.some(function(row){return row.id!==first.id||row.participantCount!==expected;})||!validPairs_(pairs))throw new Error('Incomplete drawing');
   return {id:first.id,createdAt:first.createdAt,pairs:pairs};
@@ -225,7 +227,7 @@ function drawingState_() {
   const participants=drawingParticipants_();const result=savedDrawing_();
   const ids=new Set(participants.map(function(p){return p.id;}));
   const rosterChanged=!!result&&(result.pairs.length!==participants.length||result.pairs.some(function(p){return !ids.has(p.giver.id);}));
-  return {participants:participants,result:result,rosterChanged:rosterChanged};
+  return {participants:participants,result:result,rosterChanged:rosterChanged,redrawSupported:true};
 }
 function makePairs_(participants) {
   // Sattolo's shuffle makes one random cycle: each person gives once and receives once, never to themselves.
@@ -241,13 +243,30 @@ function draw_() {
     // A retry, reload or concurrent click always reuses the saved result.
     if(state.result)return reply_(state);
     if(state.participants.length<2)return reply_({error:'至少需要兩個成功提交線索的匿名名字才能抽籤。'},400);
-    const pairs=makePairs_(state.participants);
-    if(!validPairs_(pairs))throw new Error('Invalid drawing');
-    const result={id:Utilities.getUuid(),createdAt:new Date().toISOString(),pairs:pairs};
-    const sheet=drawingSheet_();
-    const rows=pairs.map(function(pair){return [result.id,result.createdAt,safeCell_(pair.giver.name),safeCell_(pair.recipient.name),safeCell_(pair.recipient.initials),safeCell_(pair.recipient.adjectives),JSON.stringify({id:result.id,createdAt:result.createdAt,participantCount:pairs.length,pair:pair})];});
-    sheet.getRange(2,1,rows.length,7).setValues(rows);
-    SpreadsheetApp.flush();
-    return reply_({participants:state.participants,result:result,rosterChanged:false});
+    const result=saveDrawing_(state.participants,Utilities.getUuid());
+    return reply_({participants:state.participants,result:result,rosterChanged:false,redrawSupported:true});
   });
+}
+function redraw_(body) {
+  if(!validId_(body.id)||!validId_(body.previousDrawId)||body.id===body.previousDrawId)return reply_({error:'無效的重抽要求，請重新讀取結果。'},400);
+  return withLock_(function(){
+    const state=drawingState_();
+    if(state.result&&state.result.id===body.id)return reply_(state);
+    const history=book_().getSheetByName(DRAWINGS);
+    if(history&&findRow_(history,body.id))return reply_({error:'這次重抽已有後續結果，請先重新讀取最新結果。'},409);
+    if(!state.result||state.result.id!==body.previousDrawId)return reply_({error:'抽籤結果已變動，請先重新讀取結果，再決定是否重抽。'},409);
+    if(state.participants.length<2)return reply_({error:'至少需要兩個成功提交線索的匿名名字才能重新抽籤。'},400);
+    const result=saveDrawing_(state.participants,body.id);
+    return reply_({participants:state.participants,result:result,rosterChanged:false,redrawSupported:true});
+  });
+}
+function saveDrawing_(participants,id) {
+  const pairs=makePairs_(participants);
+  if(!validPairs_(pairs))throw new Error('Invalid drawing');
+  const result={id:id,createdAt:new Date().toISOString(),pairs:pairs};
+  const sheet=drawingSheet_();
+  const rows=pairs.map(function(pair){return [result.id,result.createdAt,safeCell_(pair.giver.name),safeCell_(pair.recipient.name),safeCell_(pair.recipient.initials),safeCell_(pair.recipient.adjectives),JSON.stringify({id:result.id,createdAt:result.createdAt,participantCount:pairs.length,pair:pair})];});
+  sheet.getRange(sheet.getLastRow()+1,1,rows.length,7).setValues(rows);
+  SpreadsheetApp.flush();
+  return result;
 }
