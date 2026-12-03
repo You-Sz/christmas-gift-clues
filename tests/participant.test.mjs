@@ -19,7 +19,7 @@ test('blocked storage retains one temporary identity and reports its limitation'
  assert.equal(get().persistent,false);assert.equal(get().profile.id,get().profile.id);
 });
 
-test('old animal identities migrate once while Chiikawa identities persist',()=>{
+test('old identities migrate once while new surreal identities persist',()=>{
  const local=storage();
  const old={id:'12345678-1234-4234-8234-123456789abc',name:'暖暖狐狸・12345678'};
  local.setItem('christmas-gift-clues:participant:v1',JSON.stringify(old));
@@ -33,4 +33,19 @@ test('old animal identities migrate once while Chiikawa identities persist',()=>
   assert.match(profile.name,/(吉伊卡哇|小八|烏薩奇|莫莫咖|栗子饅頭|海獺師傅|風獅爺|古本屋)・[0-9A-F]{8}$/);
   assert.ok(profile.name.endsWith(profile.id.slice(0,8).toUpperCase()));
  }
+});
+
+test('new names fit the deployed backend and gentle names are replaced once',()=>{
+ const local=storage();
+ const old={id:'12345678-1234-4234-8234-123456789abc',name:'暖暖吉伊卡哇・12345678'};
+ local.setItem('christmas-gift-clues:participant:v1',JSON.stringify(old));
+ const next=instance(local)().profile;
+ assert.notEqual(next.id,old.id);assert.equal(instance(local)().profile.id,next.id);
+ for(let i=0;i<200;i++){
+  const profile=instance(storage())().profile;
+  assert.match(profile.name,/^[\u3400-\u9fff]{2,10}・[0-9A-F]{8}$/);
+ }
+ const ctx={exports:{},crypto:webcrypto,localStorage:storage()};vm.createContext(ctx);vm.runInContext(source,ctx);
+ assert.equal(ctx.exports.displayParticipantName('八十公斤的烏薩奇・12345678'),'體重80公斤的烏薩奇');
+ assert.equal(ctx.exports.displayParticipantName('有三隻腳的古本屋・12345678'),'有三隻腳的古本屋');
 });
