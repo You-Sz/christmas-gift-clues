@@ -7,6 +7,7 @@ const WEBSITE = 'https://you-sz.github.io/christmas-gift-clues/';
 const REPLIES = '禮物線索';
 const JOBS = '寄信紀錄';
 const DRAWINGS = '交換禮物抽籤';
+const SUBMISSIONS = '線索提交紀錄';
 
 function setup() {
   const account = Session.getEffectiveUser().getEmail();
@@ -54,7 +55,7 @@ function setup() {
 }
 
 function doGet() {
-  return reply_({service: 'christmas-gift-clues', ready: !!PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID'), features:{participantNames:true,drawing:true,redraw:true,adminManagement:true}});
+  return reply_({service: 'christmas-gift-clues', ready: !!PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID'), features:{participantNames:true,drawing:true,redraw:true,adminManagement:true,latestClueOnly:true}});
 }
 
 function doPost(event) {
@@ -73,7 +74,7 @@ function doPost(event) {
     if (body.action === 'drawStatus') return withLock_(function(){return reply_(drawingState_());});
     if (body.action === 'draw') return draw_();
     if (body.action === 'redraw') return redraw_(body);
-    if (body.action === 'list') return reply_({features:{drawing:true,adminManagement:true},clues: withLock_(function () { return allReplies_().reverse().slice(0,5000); })});
+    if (body.action === 'list') return reply_({features:{drawing:true,adminManagement:true},clues: withLock_(function () { compactReplies_();return allReplies_().reverse().slice(0,5000); })});
     if (body.action === 'mailStatus') return reply_({configured:true,recipient:RECIPIENT,job:withLock_(latestJob_)});
     return sendSummary_(body);
   } catch (_) {
@@ -86,12 +87,25 @@ function submit_(body) {
   if (error) return reply_({error:error},400);
   return withLock_(function () {
     const sheet = book_().getSheetByName(REPLIES);
-    if (findRow_(sheet,body.id)) return reply_({ok:true});
-    const previous=allReplies_().find(function(r){return r.participantId===body.participantId;});
-    const name=previous ? previous.name : body.name;
-    const record = {id:body.id,participantId:body.participantId,name:name,initials:body.initials.trim(),adjectives:body.adjectives,createdAt:new Date().toISOString()};
+    const entries=replyEntries_(sheet);
+    const ledger=submissionSheet_();const seen=submissionIds_(ledger);
+    if(seen.has(body.id)||entries.some(function(e){return e.record.id===body.id;}))return reply_({ok:true});
+    const matches=entries.filter(function(e){return e.record.participantId===body.participantId;});
+    const previous=latestEntries_(matches)[0];
+    const name=previous?previous.record.name:body.name;
+    // Remember superseded IDs before replacing content, so a late network retry cannot restore old clues.
+    rememberSubmissions_(ledger,seen,matches.map(function(e){return e.record.id;}));
+    const record={id:body.id,participantId:body.participantId,name:name,initials:body.initials.trim(),adjectives:body.adjectives,createdAt:new Date().toISOString()};
+    const row=[record.id,safeCell_(record.initials),safeCell_(record.adjectives),Utilities.formatDate(new Date(record.createdAt),'Asia/Taipei','yyyy/MM/dd HH:mm:ss'),JSON.stringify(record),safeCell_(record.name)];
     ensureNameColumn_(sheet);
-    sheet.appendRow([record.id,safeCell_(record.initials),safeCell_(record.adjectives),Utilities.formatDate(new Date(record.createdAt),'Asia/Taipei','yyyy/MM/dd HH:mm:ss'),JSON.stringify(record),safeCell_(record.name)]);
+    if(matches.length){
+      const target=matches[0].row;
+      sheet.getRange(target,1,1,6).setValues([row]);
+      rememberSubmissions_(ledger,seen,[record.id]);
+      matches.filter(function(e){return e.row!==target;}).sort(function(a,b){return b.row-a.row;}).forEach(function(e){sheet.deleteRow(e.row);});
+    }else{
+      sheet.appendRow(row);rememberSubmissions_(ledger,seen,[record.id]);
+    }
     SpreadsheetApp.flush();
     return reply_({ok:true});
   });
@@ -168,10 +182,42 @@ function findRow_(sheet,id) {
   const index=ids.findIndex(function(row){return row[0]===id;});
   return index<0?0:index+2;
 }
+function replyEntries_(sheet) {
+  if(sheet.getLastRow()<2)return [];
+  return sheet.getRange(2,5,sheet.getLastRow()-1,1).getValues().map(function(row,index){return {row:index+2,record:JSON.parse(row[0])};});
+}
+function latestEntries_(entries) {
+  const latest=new Map();
+  entries.forEach(function(entry){
+    const r=entry.record;const key=validId_(r.participantId)?'person:'+r.participantId:'reply:'+r.id;
+    const previous=latest.get(key);
+    if(!previous||(Date.parse(r.createdAt)||0)>=(Date.parse(previous.record.createdAt)||0))latest.set(key,entry);
+  });
+  return Array.from(latest.values());
+}
 function allReplies_() {
-  const sheet=book_().getSheetByName(REPLIES);
-  if (sheet.getLastRow()<2) return [];
-  return sheet.getRange(2,5,sheet.getLastRow()-1,1).getValues().map(function(row){return JSON.parse(row[0]);});
+  return latestEntries_(replyEntries_(book_().getSheetByName(REPLIES))).map(function(e){return e.record;}).sort(function(a,b){return (Date.parse(a.createdAt)||0)-(Date.parse(b.createdAt)||0);});
+}
+function submissionSheet_() {
+  const book=book_();let sheet=book.getSheetByName(SUBMISSIONS);
+  if(!sheet){sheet=book.insertSheet(SUBMISSIONS);sheet.appendRow(['已接受的提交代碼']);sheet.setFrozenRows(1);}
+  return sheet;
+}
+function submissionIds_(sheet) {
+  return new Set(sheet.getLastRow()<2?[]:sheet.getRange(2,1,sheet.getLastRow()-1,1).getValues().map(function(row){return row[0];}));
+}
+function rememberSubmissions_(sheet,seen,ids) {
+  const fresh=[];ids.forEach(function(id){if(id&&!seen.has(id)){seen.add(id);fresh.push([id]);}});
+  if(fresh.length)sheet.getRange(sheet.getLastRow()+1,1,fresh.length,1).setValues(fresh);
+}
+function compactReplies_() {
+  const sheet=book_().getSheetByName(REPLIES);const entries=replyEntries_(sheet);
+  const keep=new Set(latestEntries_(entries).map(function(e){return e.row;}));
+  const removed=entries.filter(function(e){return !keep.has(e.row);});
+  if(!removed.length)return;
+  const ledger=submissionSheet_();rememberSubmissions_(ledger,submissionIds_(ledger),entries.map(function(e){return e.record.id;}));
+  removed.sort(function(a,b){return b.row-a.row;}).forEach(function(e){sheet.deleteRow(e.row);});
+  SpreadsheetApp.flush();
 }
 function jobFromRow_(row) { return {id:row[0],status:row[1],createdAt:row[2],sentAt:row[3]||null}; }
 function latestJob_() {
@@ -227,6 +273,8 @@ function validPairs_(pairs) {
 }
 function drawingState_() {
   const participants=drawingParticipants_();const result=savedDrawing_();
+  const current=new Map(participants.map(function(p){return [p.id,p];}));
+  if(result)result.pairs=result.pairs.map(function(pair){return {giver:current.get(pair.giver.id)||pair.giver,recipient:current.get(pair.recipient.id)||pair.recipient};});
   const ids=new Set(participants.map(function(p){return p.id;}));
   const rosterChanged=!!result&&(result.pairs.length!==participants.length||result.pairs.some(function(p){return !ids.has(p.giver.id);}));
   return {participants:participants,result:result,rosterChanged:rosterChanged,redrawSupported:true};
@@ -278,6 +326,7 @@ function deleteClue_(body) {
   return withLock_(function(){
     if(!authorized_(body.adminKey))return reply_({error:'管理密碼已變更，請重新登入。'},401);
     const sheet=book_().getSheetByName(REPLIES);
+    compactReplies_();
     const row=findRow_(sheet,body.id);
     if(row){sheet.deleteRow(row);SpreadsheetApp.flush();}
     return reply_({ok:true,deleted:!!row,clues:allReplies_().reverse().slice(0,5000)});

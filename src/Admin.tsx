@@ -29,15 +29,15 @@ useEffect(()=>{
  return()=>{active=false;if(timer)clearTimeout(timer);};
 },[rows,key,mailBusy]);
 async function sendSummary(){if(mail?.job?.id===sendId.current&&["sent","failed","unknown"].includes(mail.job.status))sendId.current="";setMailBusy(true);setMailError("");if(!sendId.current)sendId.current=crypto.randomUUID();try{const r=await siteFetch("/api/mail",{method:"POST",headers:{Authorization:`Bearer ${key}`,"Content-Type":"application/json"},body:JSON.stringify({id:sendId.current})});const d=await r.json() as {error?:string;recipient:string;job:MailState["job"]};if(!r.ok)throw new Error(d.error);setMail(m=>({...m!,job:d.job}));}catch(e){setMailError(e instanceof Error?e.message:"無法確認寄送狀態，請稍後重試。");}finally{setMailBusy(false);}}
-async function load(e:FormEvent){e.preventDefault();setBusy(true);setError("");try{const r=await siteFetch("/api/wishes",{headers:{Authorization:`Bearer ${key}`},cache:"no-store"});const d=await r.json() as {error?:string;clues:Wish[];features?:{drawing?:boolean;adminManagement?:boolean}};if(!r.ok){setRows(null);throw new Error(d.error);}setRows(d.clues);setDrawSupported(d.features?.drawing===true);setManagementSupported(d.features?.adminManagement===true);}catch(e){setError(e instanceof Error?e.message:"讀取失敗");}finally{setBusy(false);}}
+async function load(e:FormEvent){e.preventDefault();setBusy(true);setError("");try{const r=await siteFetch("/api/wishes",{headers:{Authorization:`Bearer ${key}`},cache:"no-store"});const d=await r.json() as {error?:string;clues:Wish[];features?:{drawing?:boolean;adminManagement?:boolean}};if(!r.ok){setRows(null);throw new Error(d.error);}setRows(d.clues);setRosterVersion(v=>v+1);setDrawSupported(d.features?.drawing===true);setManagementSupported(d.features?.adminManagement===true);}catch(e){setError(e instanceof Error?e.message:"讀取失敗");}finally{setBusy(false);}}
 async function deleteClue(row:Wish){
  if(!window.confirm(`確定刪除「${displayParticipantName(row.name)}」這筆線索嗎？刪除後無法復原；已儲存的抽籤結果不會自動重抽。`))return;
  setDeletingId(row.id);setError("");setNotice("");
  try{
   const response=await siteFetch("/api/clues/delete",{method:"POST",headers:{Authorization:`Bearer ${key}`},body:JSON.stringify({id:row.id})});
-  const data=await response.json() as {error?:string;clues:Wish[]};
+  const data=await response.json() as {error?:string;clues:Wish[];deleted?:boolean};
   if(!response.ok)throw new Error(data.error||"刪除失敗，請稍後再試。");
-  setRows(data.clues);setRosterVersion(v=>v+1);setNotice("線索已刪除，回覆清單與試算表已同步。");
+  setRows(data.clues);setRosterVersion(v=>v+1);setNotice(data.deleted?"線索已刪除，回覆清單與試算表已同步。":"這筆線索已被刪除或更新，已重新載入最新清單。");
  }catch(e){setError(e instanceof Error?e.message:"無法確認刪除結果，請重新整理回覆。");}
  finally{setDeletingId(null);}
 }

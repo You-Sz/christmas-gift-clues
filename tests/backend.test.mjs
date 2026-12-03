@@ -58,12 +58,12 @@ test('name remains stable across submissions and historical rows remain readable
  const h=harness();h.post(response);
  const later={...response,id:'bff23456-2222-4444-8888-123456789abc',name:'開心小兔・ABC12345'};
  assert.equal(h.post(later).httpStatus,200);
- const rows=h.post({action:'list',adminKey:key}).clues;assert.equal(rows[0].name,response.name);assert.equal(rows[1].name,response.name);
+ const rows=h.post({action:'list',adminKey:key}).clues;assert.equal(rows.length,1);assert.equal(rows[0].name,response.name);
  assert.equal(h.post({...response,id:'cff23456-2222-4444-8888-123456789abc',name:'<script>'}).httpStatus,400);
  assert.equal(h.post({...response,participantId:undefined,name:undefined}).httpStatus,400);
  const legacy={id:'old-response',initials:'ㄇ',adjectives:'舊資料',createdAt:'2026-12-01T00:00:00Z'};
  h.sheets.get('禮物線索').appendRow([legacy.id,legacy.initials,legacy.adjectives,'',JSON.stringify(legacy)]);
- assert.equal(h.post({action:'list',adminKey:key}).clues.length,3);
+ assert.equal(h.post({action:'list',adminKey:key}).clues.length,2);
  assert.equal(h.post({action:'sendSummary',id:mailId,adminKey:key}).job.status,'sent');
  assert.ok(h.messages[0].htmlBody.includes('未分配（舊回覆）'));
 });
@@ -172,7 +172,7 @@ test('clue deletion requires the host, updates the sheet and draw roster, and is
  assert.ok(!h.messages[0].htmlBody.includes('準備刪除的獨特線索'));
  assert.ok(h.post({action:'list',adminKey:key}).clues.some(r=>r.id===first.id));
 });
-test('deleting one duplicate submission keeps the participant until all their replies are removed',()=>{
+test('deleting a superseded submission ID cannot delete the replacement',()=>{
  const h=harness();const first=addEntrant(h,1);const second=addEntrant(h,1);
  h.post({action:'deleteClue',adminKey:key,id:first.id});
  assert.equal(h.post({action:'drawStatus',adminKey:key}).participants.length,1);
@@ -191,4 +191,46 @@ test('password rotation requires the current key, updates private settings and i
  for(const action of ['list','drawStatus','deleteClue','changePassword'])assert.equal(h.post({action,adminKey:key}).httpStatus,401);
  assert.equal(h.post({action:'list',adminKey:next}).httpStatus,200);
  assert.equal(h.post({action:'drawStatus',adminKey:next}).httpStatus,200);
+});
+
+test('new submissions replace the same identity in place, and late retries cannot restore older clues',()=>{
+ const h=harness();const first=addEntrant(h,1,{adjectives:'舊線索'});addEntrant(h,2);
+ const next=addEntrant(h,1,{adjectives:'新線索'});
+ assert.equal(h.sheets.get('禮物線索').data.length,3);
+ let records=h.post({action:'list',adminKey:key}).clues;
+ assert.equal(records.length,2);assert.equal(records.find(r=>r.participantId===first.participantId).id,next.id);
+ assert.equal(h.post(first).httpStatus,200);
+ records=h.post({action:'list',adminKey:key}).clues;
+ assert.equal(records.find(r=>r.participantId===first.participantId).adjectives,'新線索');
+ assert.equal(h.sheets.get('禮物線索').data.length,3);
+ assert.equal(h.post({action:'sendSummary',adminKey:key,id:mailId}).job.status,'sent');
+ assert.ok(!h.messages[0].htmlBody.includes('舊線索'));assert.ok(h.messages[0].htmlBody.includes('新線索'));
+});
+test('existing duplicate rows collapse to their latest timestamp without merging different people sharing a name',()=>{
+ const h=harness();const first=addEntrant(h,1,{adjectives:'舊內容'});addEntrant(h,2);
+ const name=first.name;
+ const newest={...first,id:crypto.randomUUID(),adjectives:'最新歷史內容',createdAt:'2099-01-01T00:00:00Z'};
+ const old={...first,id:crypto.randomUUID(),adjectives:'更舊內容',createdAt:'2000-01-01T00:00:00Z'};
+ for(const record of [newest,old])h.sheets.get('禮物線索').appendRow([record.id,record.initials,record.adjectives,'',JSON.stringify(record),name]);
+ // Even before physical cleanup, all exported/read data includes only the latest version.
+ const before=h.ctx.allReplies_();assert.equal(before.length,2);assert.equal(before.find(r=>r.participantId===first.participantId).adjectives,newest.adjectives);
+ const records=h.post({action:'list',adminKey:key}).clues;
+ assert.equal(records.length,2);assert.equal(h.sheets.get('禮物線索').data.length,3);
+ assert.equal(records.find(r=>r.participantId===first.participantId).id,newest.id);
+ assert.equal(h.post(first).httpStatus,200);assert.equal(h.ctx.allReplies_().find(r=>r.participantId===first.participantId).id,newest.id);
+ const another=addEntrant(h,3,{name:name,participantId:first.participantId});
+ assert.equal(h.ctx.allReplies_().length,2);
+ // A different identity with an identical visible name remains separate.
+ addEntrant(h,4);assert.equal(h.ctx.allReplies_().length,3);
+ assert.equal(h.sheets.get('禮物線索').data.length,4);
+});
+
+test('existing draw keeps the same recipients while showing updated clues',()=>{
+ const h=harness();const first=addEntrant(h,1,{adjectives:'原本提示'});addEntrant(h,2);addEntrant(h,3);
+ const initial=h.post({action:'draw',adminKey:key}).result;
+ addEntrant(h,1,{adjectives:'更新後的提示'});
+ const current=h.post({action:'drawStatus',adminKey:key}).result;
+ assert.equal(current.id,initial.id);
+ assert.deepEqual(current.pairs.map(p=>[p.giver.id,p.recipient.id]),initial.pairs.map(p=>[p.giver.id,p.recipient.id]));
+ assert.equal(current.pairs.find(p=>p.recipient.id===first.participantId).recipient.adjectives,'更新後的提示');
 });
