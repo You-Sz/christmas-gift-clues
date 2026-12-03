@@ -13,7 +13,7 @@ export async function siteFetch(path:string,init:RequestInit={}):Promise<Respons
  const c=await config();
  if(!await backendConfigured())throw new Error("表單尚未開放，請等待主辦人完成設定。");
  const method=init.method??"GET";
- const action=path==="/api/wishes"?(method==="POST"?"submit":"list"):path==="/api/mail"?(method==="POST"?"sendSummary":"mailStatus"):null;
+ const action=path==="/api/wishes"?(method==="POST"?"submit":"list"):path==="/api/mail"?(method==="POST"?"sendSummary":"mailStatus"):path==="/api/draw"?(method==="POST"?"draw":"drawStatus"):null;
  if(!action)throw new Error("無效的操作。");
  const headers=new Headers(init.headers);
  const adminKey=(headers.get("Authorization")??"").replace(/^Bearer /,"");
@@ -26,7 +26,7 @@ export async function siteFetch(path:string,init:RequestInit={}):Promise<Respons
   const status=typeof result.httpStatus==="number"?result.httpStatus:response.ok?200:502;
   return new Response(JSON.stringify(result),{status,headers:{"Content-Type":"application/json"}});
  } catch(error){
-  if(error instanceof Error && ["AbortError","TypeError"].includes(error.name))throw new Error("無法確認這次操作結果，請檢查連線後重試；重試同一筆不會重複儲存或寄送。");
+  if(error instanceof Error && ["AbortError","TypeError"].includes(error.name))throw new Error("無法確認這次操作結果，請檢查連線後重試；重試同一筆操作不會重複儲存、寄送或重抽。");
   throw error;
  }finally{clearTimeout(timer);}
 }

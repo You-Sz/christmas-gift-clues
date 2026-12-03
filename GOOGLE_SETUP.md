@@ -43,7 +43,7 @@
 
 Google 官方文件：[部署網路應用程式](https://developers.google.com/apps-script/guides/web)、[MailApp 寄信](https://developers.google.com/apps-script/reference/mail/mail-app)。
 
-## 已經部署過：更新名字功能
+## 已經部署過：更新功能（名字、主辦人抽籤等）
 
 1. 複製最新版 [Code.gs](google-apps-script/Code.gs)，覆蓋原 Apps Script 專案的 `Code.gs` 並儲存。
 2. 右上角「部署」→「管理部署作業」→ 鉛筆圖示。
@@ -51,3 +51,5 @@ Google 官方文件：[部署網路應用程式](https://developers.google.com/a
 4. 重新整理公開表單即可，`/exec` 網址不變，不用重新設定 GitHub。
 
 不用重新執行 setup、不會換管理密碼或清除舊回覆。新回覆會自動在試算表 F 欄記錄隨機名字。
+
+更新主辦人抽籤功能時同樣依上述四步即可，不必重跑 setup。第一次在主辦人頁面按「開始抽籤」時會建立私人抽籤分頁並固定結果；請先確認所有人都已送出線索。

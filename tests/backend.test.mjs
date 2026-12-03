@@ -8,13 +8,13 @@ const key='test-admin-only';
 function harness(){
  const sheets=new Map();
  function sheet(name,headers){
-  const data=[headers];
-  const s={data,getLastRow:()=>data.length,appendRow:row=>data.push([...row]),getRange:(r,c,n=1,m=1)=>({getValues:()=>Array.from({length:n},(_,i)=>Array.from({length:m},(_,j)=>data[r-1+i]?.[c-1+j]??'')),setValue:v=>{data[r-1][c-1]=v;}})};
+  const data=headers?[headers]:[];
+  const s={data,setFrozenRows(){},getLastRow:()=>data.length,appendRow:row=>data.push([...row]),getRange:(r,c,n=1,m=1)=>({getValues:()=>Array.from({length:n},(_,i)=>Array.from({length:m},(_,j)=>data[r-1+i]?.[c-1+j]??'')),setValue:v=>{data[r-1][c-1]=v;},setValues:values=>{values.forEach((row,i)=>{data[r-1+i]??=[];row.forEach((v,j)=>{data[r-1+i][c-1+j]=v;});});}})};
   sheets.set(name,s);return s;
  }
  sheet('禮物線索',['id','initials','adjectives','time','raw']);sheet('寄信紀錄',['id','status','created','sent','count']);
  const messages=[];let fail=false;let quota=100;
- const ctx={console,PropertiesService:{getScriptProperties:()=>({getProperty:n=>({SPREADSHEET_ID:'private-sheet',ADMIN_KEY_HASH:crypto.createHash('sha256').update(key).digest('hex')})[n]})},SpreadsheetApp:{openById:()=>({getSheetByName:n=>sheets.get(n)}),flush:()=>{}},LockService:{getScriptLock:()=>({waitLock(){},releaseLock(){}})},Utilities:{DigestAlgorithm:{SHA_256:'sha256'},Charset:{UTF_8:'utf8'},computeDigest:(_,s)=>[...crypto.createHash('sha256').update(s).digest()],formatDate:d=>d.toISOString(),newBlob:s=>({getBytes:()=>Buffer.from(s)})},MailApp:{getRemainingDailyQuota:()=>quota,sendEmail:m=>{messages.push(m);if(fail)throw new Error('simulated uncertain outcome');}},ContentService:{MimeType:{JSON:'json'},createTextOutput:text=>({setMimeType:()=>JSON.parse(text)})}};
+ const ctx={console,PropertiesService:{getScriptProperties:()=>({getProperty:n=>({SPREADSHEET_ID:'private-sheet',ADMIN_KEY_HASH:crypto.createHash('sha256').update(key).digest('hex')})[n]})},SpreadsheetApp:{openById:()=>({getSheetByName:n=>sheets.get(n),insertSheet:n=>sheet(n,null)}),flush:()=>{}},LockService:{getScriptLock:()=>({waitLock(){},releaseLock(){}})},Utilities:{getUuid:()=>crypto.randomUUID(),DigestAlgorithm:{SHA_256:'sha256'},Charset:{UTF_8:'utf8'},computeDigest:(_,s)=>[...crypto.createHash('sha256').update(s).digest()],formatDate:d=>d.toISOString(),newBlob:s=>({getBytes:()=>Buffer.from(s)})},MailApp:{getRemainingDailyQuota:()=>quota,sendEmail:m=>{messages.push(m);if(fail)throw new Error('simulated uncertain outcome');}},ContentService:{MimeType:{JSON:'json'},createTextOutput:text=>({setMimeType:()=>JSON.parse(text)})}};
  vm.createContext(ctx);vm.runInContext(source,ctx);
  return {ctx,sheets,messages,post:b=>ctx.doPost({postData:{contents:JSON.stringify(b)}}),fail:()=>{fail=true;},noQuota:()=>{quota=0;}};
 }
@@ -65,4 +65,63 @@ test('name remains stable across submissions and historical rows remain readable
  assert.equal(h.post({action:'list',adminKey:key}).clues.length,3);
  assert.equal(h.post({action:'sendSummary',id:mailId,adminKey:key}).job.status,'sent');
  assert.ok(h.messages[0].htmlBody.includes('未分配（舊回覆）'));
+});
+
+function addEntrant(h,index,overrides={}){
+ const prefix=index.toString(16).padStart(8,'0');
+ const participantId=prefix+'-1111-4111-8111-111111111111';
+ const row={...response,id:crypto.randomUUID(),participantId,name:'宿醉的栗子饅頭・'+prefix.toUpperCase(),...overrides};
+ assert.equal(h.post(row).httpStatus,200);return row;
+}
+test('only the host may inspect or start drawings; fewer than two entrants is rejected',()=>{
+ const h=harness();
+ for(const action of ['drawStatus','draw']){
+  assert.equal(h.post({action}).httpStatus,401);
+  assert.equal(h.post({action,adminKey:'wrong'}).httpStatus,401);
+ }
+ assert.equal(h.post({action:'draw',adminKey:key}).httpStatus,400);
+ addEntrant(h,1);assert.equal(h.post({action:'draw',adminKey:key}).httpStatus,400);
+ assert.equal(h.sheets.has('交換禮物抽籤'),false);
+});
+test('drawing includes submitted identities once, uses their latest clues and preserves its saved result',()=>{
+ const h=harness();const one=addEntrant(h,1);addEntrant(h,2);addEntrant(h,3);
+ addEntrant(h,1,{adjectives:'最新線索'});
+ const legacy={id:'legacy',initials:'ㄇ',adjectives:'舊回覆',createdAt:'2026-12-01T00:00:00Z'};
+ h.sheets.get('禮物線索').appendRow([legacy.id,legacy.initials,legacy.adjectives,'',JSON.stringify(legacy)]);
+ const before=h.post({action:'drawStatus',adminKey:key});
+ assert.equal(before.participants.length,3);assert.equal(before.result,null);
+ assert.equal(before.participants.find(p=>p.id===one.participantId).adjectives,'最新線索');
+ const drawn=h.post({action:'draw',adminKey:key});
+ assert.equal(drawn.httpStatus,200);assert.equal(drawn.result.pairs.length,3);
+ const pairs=drawn.result.pairs;
+ assert.equal(new Set(pairs.map(p=>p.giver.id)).size,3);assert.equal(new Set(pairs.map(p=>p.recipient.id)).size,3);
+ assert.ok(pairs.every(p=>p.giver.id!==p.recipient.id));
+ assert.deepEqual(h.post({action:'draw',adminKey:key}).result,drawn.result);
+ const reloaded={...h.ctx};vm.createContext(reloaded);vm.runInContext(source,reloaded);
+ const persisted=reloaded.doPost({postData:{contents:JSON.stringify({action:'drawStatus',adminKey:key})}});
+ assert.equal(JSON.stringify(persisted.result),JSON.stringify(drawn.result));
+ addEntrant(h,4);
+ const changed=h.post({action:'draw',adminKey:key});
+ assert.equal(changed.rosterChanged,true);assert.deepEqual(changed.result,drawn.result);
+ assert.equal(h.sheets.get('交換禮物抽籤').data.length,4);
+ assert.equal(h.messages.length,0);
+});
+test('pairing algorithm always assigns one other recipient to each entrant across group sizes',()=>{
+ const h=harness();
+ for(let count=2;count<=40;count++){
+  const entrants=Array.from({length:count},(_,i)=>({id:(i+1).toString(16).padStart(8,'0')+'-1111-4111-8111-111111111111',name:'名字'+i}));
+  for(let trial=0;trial<20;trial++){
+   const pairs=h.ctx.makePairs_(entrants);
+   assert.equal(h.ctx.validPairs_(pairs),true);
+   assert.equal(pairs.length,count);
+   assert.equal(entrants[0].id,'00000001-1111-4111-8111-111111111111');
+  }
+ }
+});
+test('damaged saved drawings are not silently replaced with another draw',()=>{
+ const h=harness();addEntrant(h,1);addEntrant(h,2);
+ const drawn=h.post({action:'draw',adminKey:key});assert.equal(drawn.httpStatus,200);
+ h.sheets.get('交換禮物抽籤').data.pop();
+ assert.equal(h.post({action:'draw',adminKey:key}).httpStatus,503);
+ assert.equal(h.sheets.get('交換禮物抽籤').data.length,2);
 });

@@ -6,6 +6,7 @@ const RECIPIENT = 'weiyousz0328@gmail.com';
 const WEBSITE = 'https://you-sz.github.io/christmas-gift-clues/';
 const REPLIES = '禮物線索';
 const JOBS = '寄信紀錄';
+const DRAWINGS = '交換禮物抽籤';
 
 function setup() {
   const account = Session.getEffectiveUser().getEmail();
@@ -53,7 +54,7 @@ function setup() {
 }
 
 function doGet() {
-  return reply_({service: 'christmas-gift-clues', ready: !!PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID'), features:{participantNames:true}});
+  return reply_({service: 'christmas-gift-clues', ready: !!PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID'), features:{participantNames:true,drawing:true}});
 }
 
 function doPost(event) {
@@ -65,9 +66,11 @@ function doPost(event) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) return reply_({error:'要求格式無效。'},400);
     if (!PropertiesService.getScriptProperties().getProperty('ADMIN_KEY_HASH')) return reply_({error:'主辦人尚未完成 Google 端設定。'},503);
     if (body.action === 'submit') return submit_(body);
-    if (!['list', 'mailStatus', 'sendSummary'].includes(body.action)) return reply_({error:'無效的操作。'},400);
+    if (!['list', 'mailStatus', 'sendSummary', 'drawStatus', 'draw'].includes(body.action)) return reply_({error:'無效的操作。'},400);
     if (!authorized_(body.adminKey)) return reply_({error:'管理密碼不正確，請使用新試算表「主辦人設定」內的網站管理密碼。'},401);
-    if (body.action === 'list') return reply_({clues: withLock_(function () { return allReplies_().reverse().slice(0,5000); })});
+    if (body.action === 'drawStatus') return withLock_(function(){return reply_(drawingState_());});
+    if (body.action === 'draw') return draw_();
+    if (body.action === 'list') return reply_({features:{drawing:true},clues: withLock_(function () { return allReplies_().reverse().slice(0,5000); })});
     if (body.action === 'mailStatus') return reply_({configured:true,recipient:RECIPIENT,job:withLock_(latestJob_)});
     return sendSummary_(body);
   } catch (_) {
@@ -177,3 +180,74 @@ function latestJob_() {
 }
 function withLock_(fn) { const lock=LockService.getScriptLock();lock.waitLock(20000);try{return fn();}finally{lock.releaseLock();} }
 function reply_(value,status) { return ContentService.createTextOutput(JSON.stringify(Object.assign({httpStatus:status||200},value))).setMimeType(ContentService.MimeType.JSON); }
+
+
+// Pairings are only returned after doPost's administrator authentication.
+function drawingParticipants_() {
+  const unique = new Map();
+  allReplies_().forEach(function(record){
+    if(validId_(record.participantId)&&typeof record.name==='string'&&record.name.trim()) {
+      // Repeated responses from one anonymous identity count once; use its latest clues.
+      unique.set(record.participantId,{id:record.participantId,name:record.name,initials:record.initials,adjectives:record.adjectives});
+    }
+  });
+  return Array.from(unique.values());
+}
+function drawingSheet_() {
+  const book=book_();let sheet=book.getSheetByName(DRAWINGS);
+  if(!sheet){
+    sheet=book.insertSheet(DRAWINGS);
+    sheet.appendRow(['抽籤代碼','抽籤時間','送禮人','收禮人','收禮人的注音','收禮人的形容詞','配對資料（請勿修改）']);
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+function savedDrawing_() {
+  const sheet=book_().getSheetByName(DRAWINGS);
+  if(!sheet||sheet.getLastRow()<2)return null;
+  const rows=sheet.getRange(2,7,sheet.getLastRow()-1,1).getValues().map(function(row){return JSON.parse(row[0]);});
+  const first=rows[0];const expected=first.participantCount;
+  const pairs=rows.map(function(row){return row.pair;});
+  if(!Number.isInteger(expected)||expected<2||rows.length!==expected||rows.some(function(row){return row.id!==first.id||row.participantCount!==expected;})||!validPairs_(pairs))throw new Error('Incomplete drawing');
+  return {id:first.id,createdAt:first.createdAt,pairs:pairs};
+}
+function validPairs_(pairs) {
+  if(pairs.length<2)return false;
+  const givers=new Set();const recipients=new Set();
+  for(let i=0;i<pairs.length;i++){
+    const pair=pairs[i];
+    if(!pair.giver||!pair.recipient||!validId_(pair.giver.id)||!validId_(pair.recipient.id)||pair.giver.id===pair.recipient.id)return false;
+    givers.add(pair.giver.id);recipients.add(pair.recipient.id);
+  }
+  return givers.size===pairs.length&&recipients.size===pairs.length&&Array.from(givers).every(function(id){return recipients.has(id);});
+}
+function drawingState_() {
+  const participants=drawingParticipants_();const result=savedDrawing_();
+  const ids=new Set(participants.map(function(p){return p.id;}));
+  const rosterChanged=!!result&&(result.pairs.length!==participants.length||result.pairs.some(function(p){return !ids.has(p.giver.id);}));
+  return {participants:participants,result:result,rosterChanged:rosterChanged};
+}
+function makePairs_(participants) {
+  // Sattolo's shuffle makes one random cycle: each person gives once and receives once, never to themselves.
+  const recipients=participants.slice();
+  for(let i=recipients.length-1;i>0;i--){
+    const j=Math.floor(Math.random()*i);const swap=recipients[i];recipients[i]=recipients[j];recipients[j]=swap;
+  }
+  return participants.map(function(giver,i){return {giver:giver,recipient:recipients[i]};});
+}
+function draw_() {
+  return withLock_(function(){
+    const state=drawingState_();
+    // A retry, reload or concurrent click always reuses the saved result.
+    if(state.result)return reply_(state);
+    if(state.participants.length<2)return reply_({error:'至少需要兩個成功提交線索的匿名名字才能抽籤。'},400);
+    const pairs=makePairs_(state.participants);
+    if(!validPairs_(pairs))throw new Error('Invalid drawing');
+    const result={id:Utilities.getUuid(),createdAt:new Date().toISOString(),pairs:pairs};
+    const sheet=drawingSheet_();
+    const rows=pairs.map(function(pair){return [result.id,result.createdAt,safeCell_(pair.giver.name),safeCell_(pair.recipient.name),safeCell_(pair.recipient.initials),safeCell_(pair.recipient.adjectives),JSON.stringify({id:result.id,createdAt:result.createdAt,participantCount:pairs.length,pair:pair})];});
+    sheet.getRange(2,1,rows.length,7).setValues(rows);
+    SpreadsheetApp.flush();
+    return reply_({participants:state.participants,result:result,rosterChanged:false});
+  });
+}
