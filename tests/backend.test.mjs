@@ -18,7 +18,7 @@ function harness(){
  vm.createContext(ctx);vm.runInContext(source,ctx);
  return {ctx,sheets,messages,post:b=>ctx.doPost({postData:{contents:JSON.stringify(b)}}),fail:()=>{fail=true;},noQuota:()=>{quota=0;}};
 }
-const response={id:'cc15e2d5-e482-49c3-8abc-a84b713218bb',initials:'ㄇ ㄎ ㄅ',adjectives:'柔軟',action:'submit',website:''};
+const response={participantId:'abc12345-2222-4444-8888-123456789abc',name:'雪花小熊・ABC12345',id:'cc15e2d5-e482-49c3-8abc-a84b713218bb',initials:'ㄇ ㄎ ㄅ',adjectives:'柔軟',action:'submit',website:''};
 const mailId='c31bc2f0-2222-4444-8888-867a658cf252';
 test('anonymous submission, raw free-form text, deduplication, protected listing',()=>{
  const h=harness();const input={...response,adjectives:'=1+1\n柔軟 溫暖，溫暖'};
@@ -26,7 +26,8 @@ test('anonymous submission, raw free-form text, deduplication, protected listing
  assert.equal(h.sheets.get('禮物線索').data.length,2);
  assert.ok(h.sheets.get('禮物線索').data[1][2].startsWith("'="));
  assert.equal(h.post({action:'list'}).httpStatus,401);
- const rows=h.post({action:'list',adminKey:key}).clues;assert.equal(rows.length,1);assert.equal(rows[0].adjectives,input.adjectives);
+ const rows=h.post({action:'list',adminKey:key}).clues;assert.equal(rows.length,1);assert.equal(rows[0].adjectives,input.adjectives);assert.equal(rows[0].name,input.name);
+ assert.equal(h.sheets.get('禮物線索').data[0][5],'名字');assert.equal(h.sheets.get('禮物線索').data[1][5],input.name);
  assert.equal(h.post({...response,initials:'禮物名稱'}).httpStatus,400);
  assert.equal(h.post({...response,adjectives:'  '}).httpStatus,400);
 });
@@ -36,7 +37,7 @@ test('manual full table, fixed recipient, HTML escaping and send deduplication',
  assert.equal(h.post({action:'sendSummary',id:mailId}).httpStatus,401);
  const body={action:'sendSummary',id:mailId,adminKey:key,to:'attacker@example.com'};
  assert.equal(h.post(body).job.status,'sent');assert.equal(h.post(body).job.status,'sent');assert.equal(h.messages.length,1);
- assert.equal(h.messages[0].to,'weiyousz0328@gmail.com');assert.match(h.messages[0].htmlBody,/<table/);assert.match(h.messages[0].htmlBody,/&lt;script&gt;/);assert.doesNotMatch(h.messages[0].htmlBody,/<script>/);
+ assert.equal(h.messages[0].to,'weiyousz0328@gmail.com');assert.ok(h.messages[0].htmlBody.includes(response.name));assert.match(h.messages[0].htmlBody,/<table/);assert.match(h.messages[0].htmlBody,/&lt;script&gt;/);assert.doesNotMatch(h.messages[0].htmlBody,/<script>/);
  assert.equal(h.post({action:'mailStatus',adminKey:key}).job.status,'sent');
 });
 test('uncertain send is never automatically replayed, quota denial sends nothing',()=>{
@@ -50,4 +51,18 @@ test('malformed and oversized requests are rejected without leaking settings',()
  assert.equal(h.ctx.doPost({postData:{contents:'a'.repeat(16001)}}).httpStatus,400);
  assert.equal(h.post({action:'unknown'}).httpStatus,400);
  assert.ok(!JSON.stringify(h.ctx.doGet()).includes('private-sheet'));
+});
+
+test('name remains stable across submissions and historical rows remain readable',()=>{
+ const h=harness();h.post(response);
+ const later={...response,id:'bff23456-2222-4444-8888-123456789abc',name:'開心小兔・ABC12345'};
+ assert.equal(h.post(later).httpStatus,200);
+ const rows=h.post({action:'list',adminKey:key}).clues;assert.equal(rows[0].name,response.name);assert.equal(rows[1].name,response.name);
+ assert.equal(h.post({...response,id:'cff23456-2222-4444-8888-123456789abc',name:'<script>'}).httpStatus,400);
+ assert.equal(h.post({...response,participantId:undefined,name:undefined}).httpStatus,400);
+ const legacy={id:'old-response',initials:'ㄇ',adjectives:'舊資料',createdAt:'2026-12-01T00:00:00Z'};
+ h.sheets.get('禮物線索').appendRow([legacy.id,legacy.initials,legacy.adjectives,'',JSON.stringify(legacy)]);
+ assert.equal(h.post({action:'list',adminKey:key}).clues.length,3);
+ assert.equal(h.post({action:'sendSummary',id:mailId,adminKey:key}).job.status,'sent');
+ assert.ok(h.messages[0].htmlBody.includes('未分配（舊回覆）'));
 });

@@ -30,3 +30,10 @@ export async function siteFetch(path:string,init:RequestInit={}):Promise<Respons
   throw error;
  }finally{clearTimeout(timer);}
 }
+
+export async function participantNamesSupported(){
+ const c=await config();if(!await backendConfigured())return false;
+ const response=await fetch(c.scriptUrl,{credentials:"omit",redirect:"follow",cache:"no-store"});
+ const value=await response.json() as {features?:{participantNames?:boolean}};
+ return value.features?.participantNames===true;
+}

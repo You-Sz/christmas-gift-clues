@@ -42,3 +42,12 @@
 第一次使用建議送一筆明確標記為測試的回覆，在私人試算表確認有收到，再用新產生的管理密碼登入主辦人頁面。按「寄送總表」才會寄信；一般填表送出不會寄信。
 
 Google 官方文件：[部署網路應用程式](https://developers.google.com/apps-script/guides/web)、[MailApp 寄信](https://developers.google.com/apps-script/reference/mail/mail-app)。
+
+## 已經部署過：更新名字功能
+
+1. 複製最新版 [Code.gs](google-apps-script/Code.gs)，覆蓋原 Apps Script 專案的 `Code.gs` 並儲存。
+2. 右上角「部署」→「管理部署作業」→ 鉛筆圖示。
+3. 「版本」選「新增版本」，再按「部署」。不要建立另一個部署。
+4. 重新整理公開表單即可，`/exec` 網址不變，不用重新設定 GitHub。
+
+不用重新執行 setup、不會換管理密碼或清除舊回覆。新回覆會自動在試算表 F 欄記錄隨機名字。

@@ -47,12 +47,13 @@ function setup() {
     ]);
     settings.setColumnWidth(1, 180); settings.setColumnWidth(2, 520);
   }
+  ensureNameColumn_(book.getSheetByName(REPLIES));
   SpreadsheetApp.flush();
   console.log('設定完成。請開啟這份私人試算表，在「主辦人設定」分頁查看網站管理密碼：' + book.getUrl());
 }
 
 function doGet() {
-  return reply_({service: 'christmas-gift-clues', ready: !!PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID')});
+  return reply_({service: 'christmas-gift-clues', ready: !!PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID'), features:{participantNames:true}});
 }
 
 function doPost(event) {
@@ -80,8 +81,11 @@ function submit_(body) {
   return withLock_(function () {
     const sheet = book_().getSheetByName(REPLIES);
     if (findRow_(sheet,body.id)) return reply_({ok:true});
-    const record = {id:body.id,initials:body.initials.trim(),adjectives:body.adjectives,createdAt:new Date().toISOString()};
-    sheet.appendRow([record.id,safeCell_(record.initials),safeCell_(record.adjectives),Utilities.formatDate(new Date(record.createdAt),'Asia/Taipei','yyyy/MM/dd HH:mm:ss'),JSON.stringify(record)]);
+    const previous=allReplies_().find(function(r){return r.participantId===body.participantId;});
+    const name=previous ? previous.name : body.name;
+    const record = {id:body.id,participantId:body.participantId,name:name,initials:body.initials.trim(),adjectives:body.adjectives,createdAt:new Date().toISOString()};
+    ensureNameColumn_(sheet);
+    sheet.appendRow([record.id,safeCell_(record.initials),safeCell_(record.adjectives),Utilities.formatDate(new Date(record.createdAt),'Asia/Taipei','yyyy/MM/dd HH:mm:ss'),JSON.stringify(record),safeCell_(record.name)]);
     SpreadsheetApp.flush();
     return reply_({ok:true});
   });
@@ -129,8 +133,8 @@ function sendSummary_(body) {
 }
 
 function mailContent_(records) {
-  const headers=['序號','禮物開頭的注音','形容詞','提交時間（台北）'];
-  const rows=records.map(function (r,i) { return [i+1,r.initials,r.adjectives,Utilities.formatDate(new Date(r.createdAt),'Asia/Taipei','yyyy/MM/dd HH:mm:ss')]; });
+  const headers=['序號','名字','禮物開頭的注音','形容詞','提交時間（台北）'];
+  const rows=records.map(function (r,i) { return [i+1,r.name||'未分配（舊回覆）',r.initials,r.adjectives,Utilities.formatDate(new Date(r.createdAt),'Asia/Taipei','yyyy/MM/dd HH:mm:ss')]; });
   const head=headers.map(function(h){return '<th style="border:1px solid #dce2d8;padding:12px;text-align:left">'+h+'</th>';}).join('');
   const cells=rows.map(function(row){return '<tr>'+row.map(function(value){return '<td style="border:1px solid #dce2d8;padding:12px;vertical-align:top;white-space:pre-wrap">'+escapeHtml_(String(value)).replace(/\r\n|\n|\r/g,'<br/>')+'</td>';}).join('')+'</tr>';}).join('');
   return {text:'聖誕交換禮物線索總表\n'+rows.map(function(r){return r.join('｜');}).join('\n'),html:'<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><body style="font-family:sans-serif;color:#234d40"><h2>聖誕交換禮物線索總表</h2><p>共 '+records.length+' 份回覆。</p><table style="width:100%;border-collapse:collapse"><thead style="background:#edf2e9"><tr>'+head+'</tr></thead><tbody>'+cells+'</tbody></table></body></html>'};
@@ -139,11 +143,13 @@ function mailContent_(records) {
 function validateClues_(body) {
   if (!validId_(body.id)) return '提交代碼無效，請重新整理。';
   if (body.website) return '無法提交，請重新整理。';
+  if (!validId_(body.participantId)||typeof body.name!=='string'||!/^[\u3400-\u9fff]{2,10}・[0-9A-F]{8}$/.test(body.name)||!body.name.endsWith(body.participantId.slice(0,8).toUpperCase())) return '名字資料無效，請重新整理網頁再送出。';
   if (typeof body.initials!=='string'||!body.initials.trim()||body.initials.length>40||!/^[ㄅ-ㄩˊˇˋ˙\s、，,／/・·-]+$/.test(body.initials)||!/[ㄅ-ㄩ]/.test(body.initials)) return '請填寫禮物開頭的注音。';
   if (typeof body.adjectives!=='string'||!body.adjectives.trim()) return '請填寫形容禮物的形容詞。';
   // Google Sheets limits individual cell content. The form request is already bounded at 16,000 characters.
   return null;
 }
+function ensureNameColumn_(sheet) { if(sheet.getRange(1,6).getValues()[0][0]!=='名字') sheet.getRange(1,6).setValue('名字'); }
 function validId_(value) { return typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value); }
 function safeCell_(value) { return /^[\s]*[=+@-]/.test(value)||/^[\t\r]/.test(value)?"'"+value:value; }
 function escapeHtml_(value) { return value.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
