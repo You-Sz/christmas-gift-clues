@@ -1,0 +1,173 @@
+/** Paste this entire file into a standalone Google Apps Script project.
+ * Run setup once as weiyousz0328@gmail.com, then deploy as a public Web app.
+ * No passwords or form responses belong in this source repository.
+ */
+const RECIPIENT = 'weiyousz0328@gmail.com';
+const WEBSITE = 'https://you-sz.github.io/christmas-gift-clues/';
+const REPLIES = '禮物線索';
+const JOBS = '寄信紀錄';
+
+function setup() {
+  const account = Session.getEffectiveUser().getEmail();
+  if (account.toLowerCase() !== RECIPIENT) throw new Error('請使用 ' + RECIPIENT + ' 登入並執行設定。');
+  // Request the send-mail permission now, never on an anonymous visitor's behalf.
+  MailApp.getRemainingDailyQuota();
+  const properties = PropertiesService.getScriptProperties();
+  let id = properties.getProperty('SPREADSHEET_ID');
+  let book;
+  if (id) book = SpreadsheetApp.openById(id);
+  else {
+    book = SpreadsheetApp.create('聖誕交換禮物｜匿名線索');
+    properties.setProperty('SPREADSHEET_ID', book.getId());
+  }
+  let replies = book.getSheetByName(REPLIES);
+  if (!replies) {
+    replies = book.getSheets()[0];
+    replies.setName(REPLIES);
+    replies.appendRow(['回覆代碼', '禮物開頭的注音', '形容詞', '提交時間（台北）', '原始資料（請勿修改）']);
+    replies.setFrozenRows(1); replies.hideColumns(5);
+    replies.setColumnWidth(2, 180); replies.setColumnWidth(3, 360); replies.setColumnWidth(4, 190);
+  }
+  if (!book.getSheetByName(JOBS)) {
+    const jobs = book.insertSheet(JOBS);
+    jobs.appendRow(['寄送代碼', '狀態', '建立時間', '寄送時間', '回覆數量']);
+    jobs.setFrozenRows(1);
+  }
+  let settings = book.getSheetByName('主辦人設定');
+  if (!settings) settings = book.insertSheet('主辦人設定');
+  if (!properties.getProperty('ADMIN_KEY_HASH')) {
+    const key = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '').slice(0, 8);
+    properties.setProperty('ADMIN_KEY_HASH', hash_(key));
+    settings.getRange(1, 1, 5, 2).setValues([
+      ['項目', '內容（這份試算表請保持私人）'],
+      ['網站管理密碼', key],
+      ['公開表單網址', WEBSITE],
+      ['總表收件人', RECIPIENT],
+      ['提醒', '只有網站公開。不要公開分享這份試算表，也不要把管理密碼貼到 GitHub。']
+    ]);
+    settings.setColumnWidth(1, 180); settings.setColumnWidth(2, 520);
+  }
+  SpreadsheetApp.flush();
+  console.log('設定完成。請開啟這份私人試算表，在「主辦人設定」分頁查看網站管理密碼：' + book.getUrl());
+}
+
+function doGet() {
+  return reply_({service: 'christmas-gift-clues', ready: !!PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID')});
+}
+
+function doPost(event) {
+  try {
+    const raw = event && event.postData && event.postData.contents;
+    if (typeof raw !== 'string' || raw.length > 16000) return reply_({error: '內容太長或格式無效。'}, 400);
+    let body;
+    try { body = JSON.parse(raw); } catch (_) { return reply_({error: '要求格式無效。'}, 400); }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return reply_({error:'要求格式無效。'},400);
+    if (!PropertiesService.getScriptProperties().getProperty('ADMIN_KEY_HASH')) return reply_({error:'主辦人尚未完成 Google 端設定。'},503);
+    if (body.action === 'submit') return submit_(body);
+    if (!['list', 'mailStatus', 'sendSummary'].includes(body.action)) return reply_({error:'無效的操作。'},400);
+    if (!authorized_(body.adminKey)) return reply_({error:'管理密碼不正確，請使用新試算表「主辦人設定」內的網站管理密碼。'},401);
+    if (body.action === 'list') return reply_({clues: withLock_(function () { return allReplies_().reverse().slice(0,5000); })});
+    if (body.action === 'mailStatus') return reply_({configured:true,recipient:RECIPIENT,job:withLock_(latestJob_)});
+    return sendSummary_(body);
+  } catch (_) {
+    return reply_({error:'Google 服務暫時無法處理，請稍後重試；已儲存的回覆不會消失。'},503);
+  }
+}
+
+function submit_(body) {
+  const error = validateClues_(body);
+  if (error) return reply_({error:error},400);
+  return withLock_(function () {
+    const sheet = book_().getSheetByName(REPLIES);
+    if (findRow_(sheet,body.id)) return reply_({ok:true});
+    const record = {id:body.id,initials:body.initials.trim(),adjectives:body.adjectives,createdAt:new Date().toISOString()};
+    sheet.appendRow([record.id,safeCell_(record.initials),safeCell_(record.adjectives),Utilities.formatDate(new Date(record.createdAt),'Asia/Taipei','yyyy/MM/dd HH:mm:ss'),JSON.stringify(record)]);
+    SpreadsheetApp.flush();
+    return reply_({ok:true});
+  });
+}
+
+function sendSummary_(body) {
+  if (!validId_(body.id)) return reply_({error:'無效的寄送代碼。'},400);
+  const prepared = withLock_(function () {
+    const sheet = book_().getSheetByName(JOBS);
+    const existing = findRow_(sheet,body.id);
+    if (existing) return {existing: jobFromRow_(sheet.getRange(existing,1,1,5).getValues()[0])};
+    const records = allReplies_();
+    if (!records.length) return {error:'目前沒有回覆可寄送。'};
+    if (MailApp.getRemainingDailyQuota() < 1) return {error:'今天的 Google 寄信額度已用完，請明天再試。'};
+    const now = new Date().toISOString();
+    sheet.appendRow([body.id,'sending',now,'',records.length]);
+    SpreadsheetApp.flush();
+    return {records:records,row:sheet.getLastRow(),createdAt:now};
+  });
+  if (prepared.error) return reply_({error:prepared.error},400);
+  if (prepared.existing) return reply_({job:prepared.existing,recipient:RECIPIENT});
+  let status='sent'; let sentAt='';
+  try {
+    const content=mailContent_(prepared.records);
+    const mail={to:RECIPIENT,subject:'聖誕交換禮物線索總表（共 '+prepared.records.length+' 份）',body:content.text,htmlBody:content.html,name:'聖誕交換禮物'};
+    // Keep larger tables complete in an HTML attachment instead of truncating rows.
+    if (Utilities.newBlob(content.html).getBytes().length > 150000) {
+      mail.body='完整回覆總表請見附件，共 '+prepared.records.length+' 份。';
+      mail.htmlBody='<p>完整回覆總表請見附件，共 '+prepared.records.length+' 份。</p>';
+      mail.attachments=[Utilities.newBlob(content.html,'text/html','christmas-gift-clues.html')];
+    }
+    MailApp.sendEmail(mail);
+    sentAt=new Date().toISOString();
+  } catch (_) {
+    // Google may have accepted the message before a timeout. Do not automatically replay.
+    status='unknown';
+  }
+  withLock_(function () {
+    const sheet=book_().getSheetByName(JOBS);
+    sheet.getRange(prepared.row,2).setValue(status);
+    sheet.getRange(prepared.row,4).setValue(sentAt);
+    SpreadsheetApp.flush();
+  });
+  return reply_({recipient:RECIPIENT,job:{id:body.id,status:status,createdAt:prepared.createdAt,sentAt:sentAt||null}});
+}
+
+function mailContent_(records) {
+  const headers=['序號','禮物開頭的注音','形容詞','提交時間（台北）'];
+  const rows=records.map(function (r,i) { return [i+1,r.initials,r.adjectives,Utilities.formatDate(new Date(r.createdAt),'Asia/Taipei','yyyy/MM/dd HH:mm:ss')]; });
+  const head=headers.map(function(h){return '<th style="border:1px solid #dce2d8;padding:12px;text-align:left">'+h+'</th>';}).join('');
+  const cells=rows.map(function(row){return '<tr>'+row.map(function(value){return '<td style="border:1px solid #dce2d8;padding:12px;vertical-align:top;white-space:pre-wrap">'+escapeHtml_(String(value)).replace(/\r\n|\n|\r/g,'<br/>')+'</td>';}).join('')+'</tr>';}).join('');
+  return {text:'聖誕交換禮物線索總表\n'+rows.map(function(r){return r.join('｜');}).join('\n'),html:'<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><body style="font-family:sans-serif;color:#234d40"><h2>聖誕交換禮物線索總表</h2><p>共 '+records.length+' 份回覆。</p><table style="width:100%;border-collapse:collapse"><thead style="background:#edf2e9"><tr>'+head+'</tr></thead><tbody>'+cells+'</tbody></table></body></html>'};
+}
+
+function validateClues_(body) {
+  if (!validId_(body.id)) return '提交代碼無效，請重新整理。';
+  if (body.website) return '無法提交，請重新整理。';
+  if (typeof body.initials!=='string'||!body.initials.trim()||body.initials.length>40||!/^[ㄅ-ㄩˊˇˋ˙\s、，,／/・·-]+$/.test(body.initials)||!/[ㄅ-ㄩ]/.test(body.initials)) return '請填寫禮物開頭的注音。';
+  if (typeof body.adjectives!=='string'||!body.adjectives.trim()) return '請填寫形容禮物的形容詞。';
+  // Google Sheets limits individual cell content. The form request is already bounded at 16,000 characters.
+  return null;
+}
+function validId_(value) { return typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value); }
+function safeCell_(value) { return /^[\s]*[=+@-]/.test(value)||/^[\t\r]/.test(value)?"'"+value:value; }
+function escapeHtml_(value) { return value.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+function hash_(value) { return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,value,Utilities.Charset.UTF_8).map(function(b){return ('0'+((b+256)%256).toString(16)).slice(-2);}).join(''); }
+function authorized_(key) { return typeof key==='string'&&key.length<=200&&!!key&&hash_(key)===PropertiesService.getScriptProperties().getProperty('ADMIN_KEY_HASH'); }
+function book_() { return SpreadsheetApp.openById(PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID')); }
+function findRow_(sheet,id) {
+  if (sheet.getLastRow()<2) return 0;
+  const ids=sheet.getRange(2,1,sheet.getLastRow()-1,1).getValues();
+  const index=ids.findIndex(function(row){return row[0]===id;});
+  return index<0?0:index+2;
+}
+function allReplies_() {
+  const sheet=book_().getSheetByName(REPLIES);
+  if (sheet.getLastRow()<2) return [];
+  return sheet.getRange(2,5,sheet.getLastRow()-1,1).getValues().map(function(row){return JSON.parse(row[0]);});
+}
+function jobFromRow_(row) { return {id:row[0],status:row[1],createdAt:row[2],sentAt:row[3]||null}; }
+function latestJob_() {
+  const sheet=book_().getSheetByName(JOBS);
+  if (sheet.getLastRow()<2) return null;
+  const last=sheet.getLastRow();const row=sheet.getRange(last,1,1,5).getValues()[0];
+  if (row[1]==='sending'&&Date.now()-new Date(row[2]).getTime()>10*60*1000) {row[1]='unknown';sheet.getRange(last,2).setValue('unknown');}
+  return jobFromRow_(row);
+}
+function withLock_(fn) { const lock=LockService.getScriptLock();lock.waitLock(20000);try{return fn();}finally{lock.releaseLock();} }
+function reply_(value,status) { return ContentService.createTextOutput(JSON.stringify(Object.assign({httpStatus:status||200},value))).setMimeType(ContentService.MimeType.JSON); }

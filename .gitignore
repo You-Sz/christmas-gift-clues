@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.env*
+.dev.vars*
+.mail-settings.json
+.wrangler/
+.sites-runtime/
+*.tsbuildinfo
+.DS_Store
