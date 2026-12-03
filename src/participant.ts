@@ -1,6 +1,6 @@
 const STORAGE_KEY = "christmas-gift-clues:participant:v1";
 const prefixes = ["暖暖", "開心", "閃亮", "軟綿", "甜甜", "慢慢", "星光", "微笑", "雪花", "月光", "元氣", "悠閒", "幸運", "蹦跳", "可可", "棉花"];
-const animals = ["小熊", "小鹿", "企鵝", "海豹", "狐狸", "小兔", "松鼠", "貓咪", "水獺", "刺蝟", "熊貓", "小羊", "柴犬", "河馬", "小象", "樹懶"];
+const characters = ["吉伊卡哇", "小八", "烏薩奇", "莫莫咖", "栗子饅頭", "海獺師傅", "風獅爺", "古本屋"];
 export type Participant = {id:string;name:string};
 let memoryProfile:Participant|undefined;
 export function getParticipant():{profile:Participant;persistent:boolean}{
@@ -12,7 +12,7 @@ export function getParticipant():{profile:Participant;persistent:boolean}{
  }catch{/* Storage may be disabled by browser settings. */}
  if(!memoryProfile){
   const id=crypto.randomUUID();const choices=crypto.getRandomValues(new Uint32Array(2));
-  memoryProfile={id,name:prefixes[choices[0]%prefixes.length]+animals[choices[1]%animals.length]+"・"+id.slice(0,8).toUpperCase()};
+  memoryProfile={id,name:prefixes[choices[0]%prefixes.length]+characters[choices[1]%characters.length]+"・"+id.slice(0,8).toUpperCase()};
  }
  try{localStorage.setItem(STORAGE_KEY,JSON.stringify(memoryProfile));return {profile:memoryProfile,persistent:true};}
  catch{return {profile:memoryProfile,persistent:false};}
