@@ -19,7 +19,7 @@ test('blocked storage retains one temporary identity and reports its limitation'
  assert.equal(get().persistent,false);assert.equal(get().profile.id,get().profile.id);
 });
 
-test('old identities migrate once while new surreal identities persist',()=>{
+test('old identities migrate once while new story identities persist',()=>{
  const local=storage();
  const old={id:'12345678-1234-4234-8234-123456789abc',name:'暖暖狐狸・12345678'};
  local.setItem('christmas-gift-clues:participant:v1',JSON.stringify(old));
@@ -48,4 +48,14 @@ test('new names fit the deployed backend and gentle names are replaced once',()=
  const ctx={exports:{},crypto:webcrypto,localStorage:storage()};vm.createContext(ctx);vm.runInContext(source,ctx);
  assert.equal(ctx.exports.displayParticipantName('八十公斤的烏薩奇・12345678'),'體重80公斤的烏薩奇');
  assert.equal(ctx.exports.displayParticipantName('有三隻腳的古本屋・12345678'),'有三隻腳的古本屋');
+});
+
+test('role-specific pairings persist, while mismatched story references are replaced',()=>{
+ const local=storage();const id='12345678-1234-4234-8234-123456789abc';
+ local.setItem('christmas-gift-clues:participant:v1',JSON.stringify({id,name:'頭上長香菇的吉伊卡哇・12345678'}));
+ assert.equal(instance(local)().profile.id,id);
+ local.setItem('christmas-gift-clues:participant:v1',JSON.stringify({id,name:'宿醉的吉伊卡哇・12345678'}));
+ assert.notEqual(instance(local)().profile.id,id);
+ local.setItem('christmas-gift-clues:participant:v1',JSON.stringify({id,name:'宿醉的栗子饅頭・12345678'}));
+ assert.equal(instance(local)().profile.id,id);
 });
