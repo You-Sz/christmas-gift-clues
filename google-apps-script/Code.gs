@@ -54,7 +54,7 @@ function setup() {
 }
 
 function doGet() {
-  return reply_({service: 'christmas-gift-clues', ready: !!PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID'), features:{participantNames:true,drawing:true,redraw:true}});
+  return reply_({service: 'christmas-gift-clues', ready: !!PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID'), features:{participantNames:true,drawing:true,redraw:true,adminManagement:true}});
 }
 
 function doPost(event) {
@@ -66,12 +66,14 @@ function doPost(event) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) return reply_({error:'要求格式無效。'},400);
     if (!PropertiesService.getScriptProperties().getProperty('ADMIN_KEY_HASH')) return reply_({error:'主辦人尚未完成 Google 端設定。'},503);
     if (body.action === 'submit') return submit_(body);
-    if (!['list', 'mailStatus', 'sendSummary', 'drawStatus', 'draw', 'redraw'].includes(body.action)) return reply_({error:'無效的操作。'},400);
+    if (!['list', 'mailStatus', 'sendSummary', 'drawStatus', 'draw', 'redraw', 'deleteClue', 'changePassword'].includes(body.action)) return reply_({error:'無效的操作。'},400);
     if (!authorized_(body.adminKey)) return reply_({error:'管理密碼不正確，請使用新試算表「主辦人設定」內的網站管理密碼。'},401);
+    if (body.action === 'deleteClue') return deleteClue_(body);
+    if (body.action === 'changePassword') return changePassword_(body);
     if (body.action === 'drawStatus') return withLock_(function(){return reply_(drawingState_());});
     if (body.action === 'draw') return draw_();
     if (body.action === 'redraw') return redraw_(body);
-    if (body.action === 'list') return reply_({features:{drawing:true},clues: withLock_(function () { return allReplies_().reverse().slice(0,5000); })});
+    if (body.action === 'list') return reply_({features:{drawing:true,adminManagement:true},clues: withLock_(function () { return allReplies_().reverse().slice(0,5000); })});
     if (body.action === 'mailStatus') return reply_({configured:true,recipient:RECIPIENT,job:withLock_(latestJob_)});
     return sendSummary_(body);
   } catch (_) {
@@ -269,4 +271,31 @@ function saveDrawing_(participants,id) {
   sheet.getRange(sheet.getLastRow()+1,1,rows.length,7).setValues(rows);
   SpreadsheetApp.flush();
   return result;
+}
+
+function deleteClue_(body) {
+  if(!validId_(body.id))return reply_({error:'無效的線索代碼。'},400);
+  return withLock_(function(){
+    if(!authorized_(body.adminKey))return reply_({error:'管理密碼已變更，請重新登入。'},401);
+    const sheet=book_().getSheetByName(REPLIES);
+    const row=findRow_(sheet,body.id);
+    if(row){sheet.deleteRow(row);SpreadsheetApp.flush();}
+    return reply_({ok:true,deleted:!!row,clues:allReplies_().reverse().slice(0,5000)});
+  });
+}
+function changePassword_(body) {
+  const password=body.newPassword;
+  if(typeof password!=='string'||password.length<8||password.length>128||password!==password.trim()||/[\r\n\t]/.test(password))return reply_({error:'新密碼請設定為 8～128 個字元，前後不要留空格，也不要換行。'},400);
+  return withLock_(function(){
+    if(!authorized_(body.adminKey))return reply_({error:'目前管理密碼已變更，請重新登入。'},401);
+    const properties=PropertiesService.getScriptProperties();
+    const nextHash=hash_(password);
+    if(nextHash===properties.getProperty('ADMIN_KEY_HASH'))return reply_({error:'新密碼與目前相同，請換一個新密碼。'},400);
+    const book=book_();let settings=book.getSheetByName('主辦人設定');
+    if(!settings){settings=book.insertSheet('主辦人設定');settings.appendRow(['項目','內容（這份試算表請保持私人）']);}
+    settings.getRange(2,1,1,2).setValues([['網站管理密碼',safeCell_(password)]]);
+    SpreadsheetApp.flush();
+    properties.setProperty('ADMIN_KEY_HASH',nextHash);
+    return reply_({ok:true});
+  });
 }

@@ -9,12 +9,13 @@ function harness(){
  const sheets=new Map();
  function sheet(name,headers){
   const data=headers?[headers]:[];
-  const s={data,setFrozenRows(){},getLastRow:()=>data.length,appendRow:row=>data.push([...row]),getRange:(r,c,n=1,m=1)=>({getValues:()=>Array.from({length:n},(_,i)=>Array.from({length:m},(_,j)=>data[r-1+i]?.[c-1+j]??'')),setValue:v=>{data[r-1][c-1]=v;},setValues:values=>{values.forEach((row,i)=>{data[r-1+i]??=[];row.forEach((v,j)=>{data[r-1+i][c-1+j]=v;});});}})};
+  const s={data,deleteRow:row=>data.splice(row-1,1),setFrozenRows(){},getLastRow:()=>data.length,appendRow:row=>data.push([...row]),getRange:(r,c,n=1,m=1)=>({getValues:()=>Array.from({length:n},(_,i)=>Array.from({length:m},(_,j)=>data[r-1+i]?.[c-1+j]??'')),setValue:v=>{data[r-1][c-1]=v;},setValues:values=>{values.forEach((row,i)=>{data[r-1+i]??=[];row.forEach((v,j)=>{data[r-1+i][c-1+j]=v;});});}})};
   sheets.set(name,s);return s;
  }
  sheet('禮物線索',['id','initials','adjectives','time','raw']);sheet('寄信紀錄',['id','status','created','sent','count']);
  const messages=[];let fail=false;let quota=100;
- const ctx={console,PropertiesService:{getScriptProperties:()=>({getProperty:n=>({SPREADSHEET_ID:'private-sheet',ADMIN_KEY_HASH:crypto.createHash('sha256').update(key).digest('hex')})[n]})},SpreadsheetApp:{openById:()=>({getSheetByName:n=>sheets.get(n),insertSheet:n=>sheet(n,null)}),flush:()=>{}},LockService:{getScriptLock:()=>({waitLock(){},releaseLock(){}})},Utilities:{getUuid:()=>crypto.randomUUID(),DigestAlgorithm:{SHA_256:'sha256'},Charset:{UTF_8:'utf8'},computeDigest:(_,s)=>[...crypto.createHash('sha256').update(s).digest()],formatDate:d=>d.toISOString(),newBlob:s=>({getBytes:()=>Buffer.from(s)})},MailApp:{getRemainingDailyQuota:()=>quota,sendEmail:m=>{messages.push(m);if(fail)throw new Error('simulated uncertain outcome');}},ContentService:{MimeType:{JSON:'json'},createTextOutput:text=>({setMimeType:()=>JSON.parse(text)})}};
+ const propertyValues={SPREADSHEET_ID:"private-sheet",ADMIN_KEY_HASH:crypto.createHash("sha256").update(key).digest("hex")};
+ const ctx={console,PropertiesService:{getScriptProperties:()=>({getProperty:n=>propertyValues[n],setProperty:(n,v)=>{propertyValues[n]=v;}})},SpreadsheetApp:{openById:()=>({getSheetByName:n=>sheets.get(n),insertSheet:n=>sheet(n,null)}),flush:()=>{}},LockService:{getScriptLock:()=>({waitLock(){},releaseLock(){}})},Utilities:{getUuid:()=>crypto.randomUUID(),DigestAlgorithm:{SHA_256:'sha256'},Charset:{UTF_8:'utf8'},computeDigest:(_,s)=>[...crypto.createHash('sha256').update(s).digest()],formatDate:d=>d.toISOString(),newBlob:s=>({getBytes:()=>Buffer.from(s)})},MailApp:{getRemainingDailyQuota:()=>quota,sendEmail:m=>{messages.push(m);if(fail)throw new Error('simulated uncertain outcome');}},ContentService:{MimeType:{JSON:'json'},createTextOutput:text=>({setMimeType:()=>JSON.parse(text)})}};
  vm.createContext(ctx);vm.runInContext(source,ctx);
  return {ctx,sheets,messages,post:b=>ctx.doPost({postData:{contents:JSON.stringify(b)}}),fail:()=>{fail=true;},noQuota:()=>{quota=0;}};
 }
@@ -154,4 +155,40 @@ test('redraw requires a valid current result and at least two submitted identiti
  h.sheets.get('禮物線索').data.pop();
  assert.equal(h.post({...request,previousDrawId:initial.id}).httpStatus,400);
  assert.equal(h.sheets.get('交換禮物抽籤').data.length,3);
+});
+
+test('clue deletion requires the host, updates the sheet and draw roster, and is idempotent',()=>{
+ const h=harness();const first=addEntrant(h,1);addEntrant(h,2);const removed=addEntrant(h,3,{adjectives:'準備刪除的獨特線索'});
+ const original=h.post({action:'draw',adminKey:key}).result;
+ assert.equal(h.post({action:'deleteClue',id:removed.id}).httpStatus,401);
+ assert.equal(h.post({action:'deleteClue',adminKey:'wrong',id:removed.id}).httpStatus,401);
+ assert.equal(h.post({action:'deleteClue',adminKey:key,id:'invalid'}).httpStatus,400);
+ const deleted=h.post({action:'deleteClue',adminKey:key,id:removed.id});
+ assert.equal(deleted.ok,true);assert.equal(deleted.deleted,true);assert.equal(deleted.clues.length,2);
+ assert.equal(h.sheets.get('禮物線索').data.length,3);assert.ok(!deleted.clues.some(r=>r.id===removed.id));
+ assert.equal(h.post({action:'deleteClue',adminKey:key,id:removed.id}).deleted,false);
+ const draw=h.post({action:'drawStatus',adminKey:key});assert.equal(draw.rosterChanged,true);assert.deepEqual(draw.result,original);
+ assert.equal(h.post({action:'sendSummary',adminKey:key,id:mailId}).job.status,'sent');
+ assert.ok(!h.messages[0].htmlBody.includes('準備刪除的獨特線索'));
+ assert.ok(h.post({action:'list',adminKey:key}).clues.some(r=>r.id===first.id));
+});
+test('deleting one duplicate submission keeps the participant until all their replies are removed',()=>{
+ const h=harness();const first=addEntrant(h,1);const second=addEntrant(h,1);
+ h.post({action:'deleteClue',adminKey:key,id:first.id});
+ assert.equal(h.post({action:'drawStatus',adminKey:key}).participants.length,1);
+ h.post({action:'deleteClue',adminKey:key,id:second.id});
+ assert.equal(h.post({action:'drawStatus',adminKey:key}).participants.length,0);
+});
+test('password rotation requires the current key, updates private settings and invalidates the old key',()=>{
+ const h=harness();const next='聖誕交換禮物快樂';
+ assert.equal(h.post({action:'changePassword',newPassword:next}).httpStatus,401);
+ assert.equal(h.post({action:'changePassword',adminKey:key,newPassword:'short'}).httpStatus,400);
+ assert.equal(h.post({action:'changePassword',adminKey:key,newPassword:key}).httpStatus,400);
+ assert.equal(h.post({action:'list',adminKey:key}).httpStatus,200);
+ const result=h.post({action:'changePassword',adminKey:key,newPassword:next});
+ assert.equal(result.ok,true);assert.ok(!JSON.stringify(result).includes(next));
+ assert.equal(h.sheets.get('主辦人設定').data[1][1],next);
+ for(const action of ['list','drawStatus','deleteClue','changePassword'])assert.equal(h.post({action,adminKey:key}).httpStatus,401);
+ assert.equal(h.post({action:'list',adminKey:next}).httpStatus,200);
+ assert.equal(h.post({action:'drawStatus',adminKey:next}).httpStatus,200);
 });

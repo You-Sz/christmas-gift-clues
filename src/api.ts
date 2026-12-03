@@ -13,7 +13,7 @@ export async function siteFetch(path:string,init:RequestInit={}):Promise<Respons
  const c=await config();
  if(!await backendConfigured())throw new Error("表單尚未開放，請等待主辦人完成設定。");
  const method=init.method??"GET";
- const action=path==="/api/wishes"?(method==="POST"?"submit":"list"):path==="/api/mail"?(method==="POST"?"sendSummary":"mailStatus"):path==="/api/draw"?(method==="POST"?"draw":"drawStatus"):path==="/api/redraw"&&method==="POST"?"redraw":null;
+ const action=path==="/api/wishes"?(method==="POST"?"submit":"list"):path==="/api/mail"?(method==="POST"?"sendSummary":"mailStatus"):path==="/api/draw"?(method==="POST"?"draw":"drawStatus"):path==="/api/redraw"&&method==="POST"?"redraw":path==="/api/clues/delete"&&method==="POST"?"deleteClue":path==="/api/password"&&method==="POST"?"changePassword":null;
  if(!action)throw new Error("無效的操作。");
  const headers=new Headers(init.headers);
  const adminKey=(headers.get("Authorization")??"").replace(/^Bearer /,"");

@@ -4,7 +4,7 @@ import {displayParticipantName} from "./participant";
 type Entrant={id:string;name:string;initials:string;adjectives:string};
 type Pair={giver:Entrant;recipient:Entrant};
 type DrawingState={participants:Entrant[];result:{id:string;createdAt:string;pairs:Pair[]}|null;rosterChanged:boolean;redrawSupported?:boolean};
-export default function DrawPanel({adminKey,supported}:{adminKey:string;supported:boolean}){
+export default function DrawPanel({adminKey,supported,refreshVersion=0}:{adminKey:string;supported:boolean;refreshVersion?:number}){
  const [state,setState]=useState<DrawingState|null>(null);
  const [loading,setLoading]=useState(false);const [drawing,setDrawing]=useState(false);const [error,setError]=useState("");
  const request=useRef(0);
@@ -30,7 +30,7 @@ export default function DrawPanel({adminKey,supported}:{adminKey:string;supporte
   }
   void perform("redraw");
  }
- useEffect(()=>{if(supported)void perform();return()=>{request.current++;};},[supported,adminKey]);
+ useEffect(()=>{if(supported)void perform();return()=>{request.current++;};},[supported,adminKey,refreshVersion]);
  const pending=loading||drawing;
  const names=state?.participants.map(p=>displayParticipantName(p.name))??[];
  const repeatedNames=new Set(names).size<names.length;
