@@ -6,7 +6,7 @@ let memoryProfile:Participant|undefined;
 export function getParticipant():{profile:Participant;persistent:boolean}{
  try {
   const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null") as Participant|null;
-  if(stored && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(stored.id) && typeof stored.name === "string" && /^[\u3400-\u9fff]{2,10}・[0-9A-F]{8}$/.test(stored.name) && stored.name.endsWith(stored.id.slice(0,8).toUpperCase())) {
+  if(stored && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(stored.id) && typeof stored.name === "string" && /^[\u3400-\u9fff]{2,10}・[0-9A-F]{8}$/.test(stored.name) && stored.name.endsWith(stored.id.slice(0,8).toUpperCase()) && characters.some(character=>stored.name.split("・")[0].endsWith(character))) {
    memoryProfile=stored;return {profile:stored,persistent:true};
   }
  }catch{/* Storage may be disabled by browser settings. */}

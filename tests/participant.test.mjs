@@ -19,11 +19,15 @@ test('blocked storage retains one temporary identity and reports its limitation'
  assert.equal(get().persistent,false);assert.equal(get().profile.id,get().profile.id);
 });
 
-test('new names use Chiikawa characters and existing identities stay unchanged',()=>{
+test('old animal identities migrate once while Chiikawa identities persist',()=>{
  const local=storage();
  const old={id:'12345678-1234-4234-8234-123456789abc',name:'暖暖狐狸・12345678'};
  local.setItem('christmas-gift-clues:participant:v1',JSON.stringify(old));
- assert.equal(instance(local)().profile.name,old.name);
+ const updated=instance(local)().profile;
+ assert.notEqual(updated.id,old.id);
+ assert.notEqual(updated.name,old.name);
+ assert.equal(instance(local)().profile.name,updated.name);
+ assert.equal(instance(local)().profile.id,updated.id);
  for(let i=0;i<30;i++){
   const profile=instance(storage())().profile;
   assert.match(profile.name,/(吉伊卡哇|小八|烏薩奇|莫莫咖|栗子饅頭|海獺師傅|風獅爺|古本屋)・[0-9A-F]{8}$/);
