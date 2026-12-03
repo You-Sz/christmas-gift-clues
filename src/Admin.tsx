@@ -5,7 +5,24 @@ type MailState={configured:boolean;recipient:string;job:{id:string;status:string
 const mailText:Record<string,string>={pending:"等待寄送。",sending:"正在寄送總表⋯",sent:"已交給郵件伺服器，請查看收件匣（也請留意垃圾郵件）。",failed:"寄送失敗，請檢查寄件設定後再試。",unknown:"寄送結果不確定，請先確認收件匣，再決定是否重新寄送。"};
 export default function Admin(){const [key,setKey]=useState("");const [rows,setRows]=useState<Wish[]|null>(null);const [error,setError]=useState("");const [busy,setBusy]=useState(false);
 const [mail,setMail]=useState<MailState|null>(null);const [mailBusy,setMailBusy]=useState(false);const [mailError,setMailError]=useState("");const sendId=useRef("");
-useEffect(()=>{if(!rows)return;let active=true;async function refresh(){try{const r=await siteFetch("/api/mail",{headers:{Authorization:`Bearer ${key}`},cache:"no-store"});const d=await r.json() as MailState&{error?:string};if(!r.ok)throw new Error(d.error);if(active){setMail(d);setMailError("");}}catch{if(active)setMailError("無法讀取寄送狀態，請稍後再試。");}}void refresh();const timer=setInterval(refresh,2000);return()=>{active=false;clearInterval(timer);};},[rows,key]);
+useEffect(()=>{
+ if(!rows || mailBusy)return;
+ let active=true;let timer:ReturnType<typeof setTimeout>|undefined;
+ async function refresh(){
+  if(document.hidden){timer=setTimeout(refresh,5000);return;}
+  try{
+   const r=await siteFetch("/api/mail",{headers:{Authorization:`Bearer ${key}`},cache:"no-store"});
+   const d=await r.json() as MailState&{error?:string};
+   if(!r.ok)throw new Error(d.error);
+   if(active){
+    setMail(d);setMailError("");
+    if(d.job&&["pending","sending"].includes(d.job.status))timer=setTimeout(refresh,5000);
+   }
+  }catch{if(active)setMailError("無法讀取寄送狀態，請稍後重新整理回覆。");}
+ }
+ void refresh();
+ return()=>{active=false;if(timer)clearTimeout(timer);};
+},[rows,key,mailBusy]);
 async function sendSummary(){if(mail?.job?.id===sendId.current&&["sent","failed","unknown"].includes(mail.job.status))sendId.current="";setMailBusy(true);setMailError("");if(!sendId.current)sendId.current=crypto.randomUUID();try{const r=await siteFetch("/api/mail",{method:"POST",headers:{Authorization:`Bearer ${key}`,"Content-Type":"application/json"},body:JSON.stringify({id:sendId.current})});const d=await r.json() as {error?:string;recipient:string;job:MailState["job"]};if(!r.ok)throw new Error(d.error);setMail(m=>({...m!,job:d.job}));}catch(e){setMailError(e instanceof Error?e.message:"無法確認寄送狀態，請稍後重試。");}finally{setMailBusy(false);}}
 async function load(e:FormEvent){e.preventDefault();setBusy(true);setError("");try{const r=await siteFetch("/api/wishes",{headers:{Authorization:`Bearer ${key}`},cache:"no-store"});const d=await r.json() as {error?:string;clues:Wish[]};if(!r.ok){setRows(null);throw new Error(d.error);}setRows(d.clues);}catch(e){setError(e instanceof Error?e.message:"讀取失敗");}finally{setBusy(false);}}
 function download(){if(!rows)return;const cell=(v:string)=>'"'+(/^[\s]*[=+@\-]/.test(v)?"'"+v:v).replaceAll('"','""')+'"';const csv="\uFEFF"+[["回覆代碼","名字","禮物開頭的注音","形容詞","提交時間（UTC）"],...rows.map(r=>[r.id,r.name||"未分配（舊回覆）",r.initials,r.adjectives,r.createdAt])].map(r=>r.map(cell).join(",")).join("\r\n");const url=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));const a=document.createElement("a");a.href=url;a.download="christmas-gift-clues.csv";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
