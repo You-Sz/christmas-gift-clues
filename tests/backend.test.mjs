@@ -19,7 +19,7 @@ function harness(){
  vm.createContext(ctx);vm.runInContext(source,ctx);
  return {ctx,sheets,messages,post:b=>ctx.doPost({postData:{contents:JSON.stringify(b)}}),fail:()=>{fail=true;},noQuota:()=>{quota=0;}};
 }
-const response={participantId:'abc12345-2222-4444-8888-123456789abc',name:'雪花小熊・ABC12345',id:'cc15e2d5-e482-49c3-8abc-a84b713218bb',initials:'ㄇ ㄎ ㄅ',adjectives:'柔軟',action:'submit',website:''};
+const response={participantId:'abc12345-2222-4444-8888-123456789abc',name:'頭上長香菇的吉伊卡哇・ABC12345',id:'cc15e2d5-e482-49c3-8abc-a84b713218bb',initials:'ㄇ ㄎ ㄅ',adjectives:'柔軟',action:'submit',website:''};
 const mailId='c31bc2f0-2222-4444-8888-867a658cf252';
 test('anonymous submission, raw free-form text, deduplication, protected listing',()=>{
  const h=harness();const input={...response,adjectives:'=1+1\n柔軟 溫暖，溫暖'};
@@ -72,7 +72,7 @@ function addEntrant(h,index,overrides={}){
  const prefix=index.toString(16).padStart(8,'0');
  const participantId=prefix+'-1111-4111-8111-111111111111';
  const row={...response,id:crypto.randomUUID(),participantId,name:'宿醉的栗子饅頭・'+prefix.toUpperCase(),...overrides};
- assert.equal(h.post(row).httpStatus,200);return row;
+ const saved=h.post(row);assert.equal(saved.httpStatus,200);return {...row,name:saved.participant.name};
 }
 test('only the host may inspect or start drawings; fewer than two entrants is rejected',()=>{
  const h=harness();
@@ -233,4 +233,85 @@ test('existing draw keeps the same recipients while showing updated clues',()=>{
  assert.equal(current.id,initial.id);
  assert.deepEqual(current.pairs.map(p=>[p.giver.id,p.recipient.id]),initial.pairs.map(p=>[p.giver.id,p.recipient.id]));
  assert.equal(current.pairs.find(p=>p.recipient.id===first.participantId).recipient.adjectives,'更新後的提示');
+});
+
+
+test('50 distinct names are allocated once across visitors, retries and server reloads; capacity never duplicates',()=>{
+ const h=harness();const ids=Array.from({length:51},()=>crypto.randomUUID());
+ const names=new Set();const assigned=new Map();
+ assert.equal(h.ctx.namePool_().length,50);assert.equal(new Set(h.ctx.namePool_()).size,50);
+ for(const name of h.ctx.namePool_())assert.match(name,/^[\u3400-\u9fff]{2,10}$/);
+ for(const participantId of ids.slice(0,50)){
+  const body={action:'allocateParticipant',participantId,name:'宿醉的栗子饅頭・'+participantId.slice(0,8).toUpperCase()};
+  const result=h.post(body);
+  assert.equal(result.httpStatus,200);assert.equal(result.participant.id,participantId);
+  const base=h.ctx.visibleName_(result.participant.name);assert.equal(names.has(base),false);names.add(base);assigned.set(participantId,result.participant.name);
+  assert.deepEqual(h.post(body).participant,result.participant);
+  assert.equal(Object.keys(result).sort().join(','),'httpStatus,participant');
+ }
+ assert.equal(names.size,50);
+ const failed=h.post({action:'allocateParticipant',participantId:ids[50]});
+ assert.equal(failed.httpStatus,409);assert.match(failed.error,/50/);
+ assert.equal(h.sheets.get('匿名名字分配').data.length,51);
+ const reloaded={...h.ctx};vm.createContext(reloaded);vm.runInContext(source,reloaded);
+ const retained=reloaded.doPost({postData:{contents:JSON.stringify({action:'allocateParticipant',participantId:ids[0]})}});
+ assert.equal(retained.httpStatus,200);assert.equal(retained.participant.id,ids[0]);assert.equal(retained.participant.name,assigned.get(ids[0]));
+ assert.equal(h.post({action:'allocateParticipant',participantId:'bad'}).httpStatus,400);
+ assert.equal(h.ctx.doGet().features.uniqueParticipantNames,true);
+});
+
+test('legacy colliding names migrate without losing clues or identities, and submitted names outrank visitors',()=>{
+ const h=harness();const records=[];
+ for(let i=0;i<3;i++){
+  const participantId=crypto.randomUUID();const name=(i===2?'吃著甜點的海獺師傅':'宿醉的栗子饅頭')+'・'+participantId.slice(0,8).toUpperCase();
+  const record={...response,id:crypto.randomUUID(),participantId,name,adjectives:'保留線索'+i,createdAt:'2026-12-0'+(i+1)+'T00:00:00Z'};
+  records.push(record);h.sheets.get('禮物線索').appendRow([record.id,record.initials,record.adjectives,'',JSON.stringify(record),name]);
+ }
+ const visitor=h.post({action:'allocateParticipant',participantId:crypto.randomUUID(),name:records[0].name});
+ assert.equal(visitor.httpStatus,200);assert.notEqual(h.ctx.visibleName_(visitor.participant.name),'宿醉的栗子饅頭');
+ const listed=h.post({action:'list',adminKey:key}).clues;
+ assert.equal(listed.length,3);assert.equal(new Set(listed.map(r=>h.ctx.visibleName_(r.name))).size,3);
+ assert.equal(listed.find(r=>r.participantId===records[0].participantId).name,records[0].name);
+ assert.equal(listed.find(r=>r.participantId===records[2].participantId).name,records[2].name);
+ for(const record of records){
+  const saved=listed.find(r=>r.participantId===record.participantId);
+  assert.equal(saved.id,record.id);assert.equal(saved.adjectives,record.adjectives);assert.equal(saved.createdAt,record.createdAt);
+  const allocation=h.post({action:'allocateParticipant',participantId:record.participantId,name:record.name});
+  assert.equal(allocation.participant.name,saved.name);
+ }
+ assert.equal(h.messages.length,0);
+});
+
+test('submission uses its reserved name, deletion does not recycle it, and visitors do not enter drawings',()=>{
+ const h=harness();const participantId=crypto.randomUUID();
+ const reserved=h.post({action:'allocateParticipant',participantId}).participant;
+ assert.equal(h.post({action:'drawStatus',adminKey:key}).participants.length,0);
+ const input={...response,id:crypto.randomUUID(),participantId,name:'隨便亂改的名字・'+participantId.slice(0,8).toUpperCase()};
+ assert.equal(h.post(input).participant.name,reserved.name);
+ assert.equal(h.post(input).participant.name,reserved.name);
+ assert.equal(h.post({action:'list',adminKey:key}).clues[0].name,reserved.name);
+ assert.equal(h.post({action:'deleteClue',adminKey:key,id:input.id}).deleted,true);
+ assert.equal(h.post({action:'allocateParticipant',participantId}).participant.name,reserved.name);
+ const secondId=crypto.randomUUID();
+ const next=h.post({action:'allocateParticipant',participantId:secondId,name:reserved.name}).participant;
+ assert.notEqual(h.ctx.visibleName_(next.name),h.ctx.visibleName_(reserved.name));
+ assert.equal(h.post({action:'drawStatus',adminKey:key}).participants.length,0);
+});
+
+
+test('collision migration preserves saved recipient assignments and synchronizes names in the drawing',()=>{
+ const h=harness();const entrants=[];
+ for(let i=0;i<3;i++){
+  const id=crypto.randomUUID();const name='宿醉的栗子饅頭・'+id.slice(0,8).toUpperCase();
+  const record={...response,id:crypto.randomUUID(),participantId:id,name,createdAt:'2026-12-01T00:00:00Z'};
+  h.sheets.get('禮物線索').appendRow([record.id,record.initials,record.adjectives,'',JSON.stringify(record),name]);
+  entrants.push({id,name,initials:record.initials,adjectives:record.adjectives});
+ }
+ // Persist a result from before the unique-name update without invoking migration.
+ const initial=h.ctx.saveDrawing_(entrants,crypto.randomUUID());
+ const current=h.post({action:'drawStatus',adminKey:key}).result;
+ assert.equal(current.id,initial.id);
+ assert.deepEqual(current.pairs.map(p=>[p.giver.id,p.recipient.id]),initial.pairs.map(p=>[p.giver.id,p.recipient.id]));
+ assert.equal(new Set(current.pairs.map(p=>h.ctx.visibleName_(p.giver.name))).size,3);
+ assert.equal(h.sheets.get('交換禮物抽籤').data.length,4);
 });

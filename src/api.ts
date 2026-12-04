@@ -13,7 +13,7 @@ export async function siteFetch(path:string,init:RequestInit={}):Promise<Respons
  const c=await config();
  if(!await backendConfigured())throw new Error("表單尚未開放，請等待主辦人完成設定。");
  const method=init.method??"GET";
- const action=path==="/api/wishes"?(method==="POST"?"submit":"list"):path==="/api/mail"?(method==="POST"?"sendSummary":"mailStatus"):path==="/api/draw"?(method==="POST"?"draw":"drawStatus"):path==="/api/redraw"&&method==="POST"?"redraw":path==="/api/clues/delete"&&method==="POST"?"deleteClue":path==="/api/password"&&method==="POST"?"changePassword":null;
+ const action=path==="/api/participant"&&method==="POST"?"allocateParticipant":path==="/api/wishes"?(method==="POST"?"submit":"list"):path==="/api/mail"?(method==="POST"?"sendSummary":"mailStatus"):path==="/api/draw"?(method==="POST"?"draw":"drawStatus"):path==="/api/redraw"&&method==="POST"?"redraw":path==="/api/clues/delete"&&method==="POST"?"deleteClue":path==="/api/password"&&method==="POST"?"changePassword":null;
  if(!action)throw new Error("無效的操作。");
  const headers=new Headers(init.headers);
  const adminKey=(headers.get("Authorization")??"").replace(/^Bearer /,"");
@@ -37,8 +37,8 @@ export async function participantNamesSupported(){
  try {
   const response=await fetch(c.scriptUrl,{credentials:"omit",redirect:"follow",cache:"no-store",signal:controller.signal});
   if(!response.ok)throw new Error("暫時無法連上儲存服務。");
-  const value=await response.json() as {features?:{participantNames?:boolean};ready?:boolean};
+  const value=await response.json() as {features?:{uniqueParticipantNames?:boolean};ready?:boolean};
   if(typeof value.ready!=="boolean")throw new Error("儲存服務回應異常。");
-  return value.ready&&value.features?.participantNames===true;
+  return value.ready&&value.features?.uniqueParticipantNames===true;
  }finally{clearTimeout(timer);}
 }

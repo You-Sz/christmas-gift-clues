@@ -8,6 +8,62 @@ const REPLIES = '禮物線索';
 const JOBS = '寄信紀錄';
 const DRAWINGS = '交換禮物抽籤';
 const SUBMISSIONS = '線索提交紀錄';
+const IDENTITIES = '匿名名字分配';
+// Exactly 50 character-specific names. Allocation is serialized by the script lock.
+const CHARACTER_NAMES = {
+  '吉伊卡哇':['頭上長香菇的','緊張到哭的','準備除草考的','抱著布偶的','吃著布丁的','拿著討伐棒的','和朋友跳舞的'],
+  '小八':['唱著獨白的','努力打氣的','吐著舌頭的','住在山洞裡的','拿著藍色討伐棒的','唱著歌的','陪朋友練習的'],
+  '烏薩奇':['大喊呀哈的','突然烏拉的','精力用不完的','拿著奇怪道具的','咬著披薩的','突然衝出去的'],
+  '莫莫咖':['拼命裝可愛的','要求被誇獎的','甩著大尾巴的','想被摸頭的','搶著吃點心的','呼喚大強的'],
+  '栗子饅頭':['宿醉的','喝完大嘆氣的','拿著下酒菜的','品嘗美食的','紅著鼻子的','準備乾杯的'],
+  '海獺師傅':['討伐榜首的','吃著甜點的','教大家討伐的','肌肉結實的','扛著討伐棒的','照顧後輩的'],
+  '獅薩':['拉麵店打工的','崇拜師傅的','努力打工的','戴著頭巾的','端著拉麵的','認真學做麵的'],
+  '古本屋':['戴螃蟹髮箍的','擺攤賣書的','陪著莫莫咖的','害羞臉紅的','珍惜朋友的','整理舊書的']
+};
+function namePool_(){return Object.keys(CHARACTER_NAMES).reduce(function(all,character){return all.concat(CHARACTER_NAMES[character].map(function(prefix){return prefix+character;}));},[]);}
+function visibleName_(name){return typeof name==='string'?name.replace(/・[0-9A-F]{8}$/i,'').replace(/風獅爺$/,'獅薩'):'';}
+function internalName_(base,id){return base+'・'+id.slice(0,8).toUpperCase();}
+function freeName_(used,preferred){
+  const free=namePool_().filter(function(name){return !used.has(name);});
+  if(!free.length)throw new Error('NAME_POOL_FULL');
+  return free.includes(preferred)?preferred:free[Math.floor(Math.random()*free.length)];
+}
+// Call only while holding the script lock. Existing replies take priority over new visitors.
+// The registry survives clue deletion, so another person cannot inherit a remembered name.
+function nameRegistry_(){
+  const book=book_();let sheet=book.getSheetByName(IDENTITIES);
+  if(!sheet){sheet=book.insertSheet(IDENTITIES);sheet.appendRow(['匿名身分代碼','專屬名字（請勿修改）']);sheet.setFrozenRows(1);}
+  const registry=new Map();const used=new Set();
+  const rows=sheet.getLastRow()<2?[]:sheet.getRange(2,1,sheet.getLastRow()-1,2).getValues();
+  rows.forEach(function(row){
+    const base=visibleName_(row[1]);
+    if(!validId_(row[0])||registry.has(row[0])||used.has(base)||!namePool_().includes(base)||row[1]!==internalName_(base,row[0]))throw new Error('Invalid name registry');
+    registry.set(row[0],row[1]);used.add(base);
+  });
+  const entries=replyEntries_(book.getSheetByName(REPLIES));
+  const pending=latestEntries_(entries).filter(function(e){return validId_(e.record.participantId)&&!registry.has(e.record.participantId);});
+  pending.sort(function(a,b){return (Date.parse(a.record.createdAt)||0)-(Date.parse(b.record.createdAt)||0)||a.row-b.row;});
+  // Preserve every available historical name before randomly assigning replacements for collisions.
+  pending.forEach(function(e){const r=e.record;const base=visibleName_(r.name);if(namePool_().includes(base)&&!used.has(base)){registry.set(r.participantId,internalName_(base,r.participantId));used.add(base);}});
+  pending.forEach(function(e){const id=e.record.participantId;if(!registry.has(id)){const base=freeName_(used);registry.set(id,internalName_(base,id));used.add(base);}});
+  const fresh=Array.from(registry).filter(function(row){return !rows.some(function(old){return old[0]===row[0];});});
+  if(fresh.length)sheet.getRange(sheet.getLastRow()+1,1,fresh.length,2).setValues(fresh);
+  // Retry-safe migration: retain identities, clues, timestamps and draw pairings; only sync names.
+  let changed=false;
+  entries.forEach(function(e){const canonical=registry.get(e.record.participantId);if(canonical&&canonical!==e.record.name){e.record.name=canonical;book.getSheetByName(REPLIES).getRange(e.row,5,1,2).setValues([[JSON.stringify(e.record),canonical]]);changed=true;}});
+  if(fresh.length||changed)SpreadsheetApp.flush();
+  return {sheet:sheet,registry:registry,used:used};
+}
+function reserveName_(participantId,preferred){
+  const state=nameRegistry_();let name=state.registry.get(participantId);
+  if(!name){name=internalName_(freeName_(state.used,visibleName_(preferred)),participantId);state.sheet.appendRow([participantId,name]);SpreadsheetApp.flush();}
+  return {id:participantId,name:name};
+}
+function allocateParticipant_(body){
+  if(!validId_(body.participantId))return reply_({error:'匿名身分資料無效，請重新整理。'},400);
+  return withLock_(function(){return reply_({participant:reserveName_(body.participantId,body.name)});});
+}
+
 
 function setup() {
   const account = Session.getEffectiveUser().getEmail();
@@ -55,7 +111,7 @@ function setup() {
 }
 
 function doGet() {
-  return reply_({service: 'christmas-gift-clues', ready: !!PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID'), features:{participantNames:true,drawing:true,redraw:true,adminManagement:true,latestClueOnly:true}});
+  return reply_({service: 'christmas-gift-clues', ready: !!PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID'), features:{participantNames:true,drawing:true,redraw:true,adminManagement:true,latestClueOnly:true,uniqueParticipantNames:true,nameCapacity:50}});
 }
 
 function doPost(event) {
@@ -66,6 +122,7 @@ function doPost(event) {
     try { body = JSON.parse(raw); } catch (_) { return reply_({error: '要求格式無效。'}, 400); }
     if (!body || typeof body !== 'object' || Array.isArray(body)) return reply_({error:'要求格式無效。'},400);
     if (!PropertiesService.getScriptProperties().getProperty('ADMIN_KEY_HASH')) return reply_({error:'主辦人尚未完成 Google 端設定。'},503);
+    if (body.action === 'allocateParticipant') return allocateParticipant_(body);
     if (body.action === 'submit') return submit_(body);
     if (!['list', 'mailStatus', 'sendSummary', 'drawStatus', 'draw', 'redraw', 'deleteClue', 'changePassword'].includes(body.action)) return reply_({error:'無效的操作。'},400);
     if (!authorized_(body.adminKey)) return reply_({error:'管理密碼不正確，請使用新試算表「主辦人設定」內的網站管理密碼。'},401);
@@ -77,7 +134,8 @@ function doPost(event) {
     if (body.action === 'list') return reply_({features:{drawing:true,adminManagement:true},clues: withLock_(function () { compactReplies_();return allReplies_().reverse().slice(0,5000); })});
     if (body.action === 'mailStatus') return reply_({configured:true,recipient:RECIPIENT,job:withLock_(latestJob_)});
     return sendSummary_(body);
-  } catch (_) {
+  } catch (error) {
+    if(error && error.message==='NAME_POOL_FULL')return reply_({error:'50 個匿名名字已全部分配，請聯絡主辦人增加名額。'},409);
     return reply_({error:'Google 服務暫時無法處理，請稍後重試；已儲存的回覆不會消失。'},503);
   }
 }
@@ -86,13 +144,13 @@ function submit_(body) {
   const error = validateClues_(body);
   if (error) return reply_({error:error},400);
   return withLock_(function () {
+    const participant=reserveName_(body.participantId,body.name);
     const sheet = book_().getSheetByName(REPLIES);
     const entries=replyEntries_(sheet);
     const ledger=submissionSheet_();const seen=submissionIds_(ledger);
-    if(seen.has(body.id)||entries.some(function(e){return e.record.id===body.id;}))return reply_({ok:true});
+    if(seen.has(body.id)||entries.some(function(e){return e.record.id===body.id;}))return reply_({ok:true,participant:participant});
     const matches=entries.filter(function(e){return e.record.participantId===body.participantId;});
-    const previous=latestEntries_(matches)[0];
-    const name=previous?previous.record.name:body.name;
+    const name=participant.name;
     // Remember superseded IDs before replacing content, so a late network retry cannot restore old clues.
     rememberSubmissions_(ledger,seen,matches.map(function(e){return e.record.id;}));
     const record={id:body.id,participantId:body.participantId,name:name,initials:body.initials.trim(),adjectives:body.adjectives,createdAt:new Date().toISOString()};
@@ -107,7 +165,7 @@ function submit_(body) {
       sheet.appendRow(row);rememberSubmissions_(ledger,seen,[record.id]);
     }
     SpreadsheetApp.flush();
-    return reply_({ok:true});
+    return reply_({ok:true,participant:participant});
   });
 }
 
@@ -196,6 +254,7 @@ function latestEntries_(entries) {
   return Array.from(latest.values());
 }
 function allReplies_() {
+  nameRegistry_();
   return latestEntries_(replyEntries_(book_().getSheetByName(REPLIES))).map(function(e){return e.record;}).sort(function(a,b){return (Date.parse(a.createdAt)||0)-(Date.parse(b.createdAt)||0);});
 }
 function submissionSheet_() {
