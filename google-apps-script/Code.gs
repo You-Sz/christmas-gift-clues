@@ -33,20 +33,16 @@ function freeName_(used,preferred){
 function nameRegistry_(){
   const book=book_();let sheet=book.getSheetByName(IDENTITIES);
   if(!sheet){sheet=book.insertSheet(IDENTITIES);sheet.appendRow(['匿名身分代碼','專屬名字（請勿修改）']);sheet.setFrozenRows(1);}
-  const registry=new Map();const used=new Set();
-  const rows=sheet.getLastRow()<2?[]:sheet.getRange(2,1,sheet.getLastRow()-1,2).getValues();
-  rows.forEach(function(row){
-    const base=visibleName_(row[1]);
-    if(!validId_(row[0])||registry.has(row[0])||used.has(base)||!namePool_().includes(base)||row[1]!==internalName_(base,row[0]))throw new Error('Invalid name registry');
-    registry.set(row[0],row[1]);used.add(base);
-  });
+  const state=readNameRegistry_(sheet);
+  const registry=state.registry;const used=state.used;
+  const existingIds=new Set(registry.keys());
   const entries=replyEntries_(book.getSheetByName(REPLIES));
   const pending=latestEntries_(entries).filter(function(e){return validId_(e.record.participantId)&&!registry.has(e.record.participantId);});
   pending.sort(function(a,b){return (Date.parse(a.record.createdAt)||0)-(Date.parse(b.record.createdAt)||0)||a.row-b.row;});
   // Preserve every available historical name before randomly assigning replacements for collisions.
   pending.forEach(function(e){const r=e.record;const base=visibleName_(r.name);if(namePool_().includes(base)&&!used.has(base)){registry.set(r.participantId,internalName_(base,r.participantId));used.add(base);}});
   pending.forEach(function(e){const id=e.record.participantId;if(!registry.has(id)){const base=freeName_(used);registry.set(id,internalName_(base,id));used.add(base);}});
-  const fresh=Array.from(registry).filter(function(row){return !rows.some(function(old){return old[0]===row[0];});});
+  const fresh=Array.from(registry).filter(function(row){return !existingIds.has(row[0]);});
   if(fresh.length)sheet.getRange(sheet.getLastRow()+1,1,fresh.length,2).setValues(fresh);
   // Retry-safe migration: retain identities, clues, timestamps and draw pairings; only sync names.
   let changed=false;
@@ -64,6 +60,70 @@ function allocateParticipant_(body){
   return withLock_(function(){return reply_({participant:reserveName_(body.participantId,body.name)});});
 }
 
+
+function storageError_(code,sheet,row){
+  const error=new Error(code);error.storageCode=code;error.storageSheet=sheet||'';error.storageRow=row||0;return error;
+}
+function emptyCell_(value){return value===''||value===null||value===undefined||(typeof value==='string'&&!value.trim());}
+function readNameRegistry_(sheet){
+  const registry=new Map();const used=new Set();
+  if(!sheet||sheet.getLastRow()<2)return {registry:registry,used:used};
+  sheet.getRange(2,1,sheet.getLastRow()-1,2).getValues().forEach(function(row,index){
+    if(row.every(emptyCell_))return;
+    const base=visibleName_(row[1]);
+    if(!validId_(row[0])||!namePool_().includes(base)||row[1]!==internalName_(base,row[0]))throw storageError_('NAMES_FORMAT',IDENTITIES,index+2);
+    if(registry.has(row[0])||used.has(base))throw storageError_('NAMES_DUPLICATE',IDENTITIES,index+2);
+    registry.set(row[0],row[1]);used.add(base);
+  });
+  return {registry:registry,used:used};
+}
+function publicStorageError_(error){
+  const message=String(error&&error.message||'');
+  const code=error&&error.storageCode||
+    (/permission|authorization|access denied|do not have access|權限|授權/i.test(message)?'SHEET_ACCESS':
+     /too many times|quota|limit exceeded|配額/i.test(message)?'GOOGLE_QUOTA':'GOOGLE_UNAVAILABLE');
+  const messages={
+    SHEET_ACCESS:'Google 儲存權限需要主辦人重新確認，請聯絡主辦人。',
+    SHEET_MISSING:'儲存分頁遺失，請聯絡主辦人檢查。',
+    REPLIES_JSON:'線索紀錄格式異常，請聯絡主辦人檢查。',
+    REPLIES_FORMAT:'線索紀錄有不完整資料，請聯絡主辦人檢查。',
+    NAMES_FORMAT:'名字分配紀錄格式異常，請聯絡主辦人檢查。',
+    NAMES_DUPLICATE:'名字分配紀錄有重複，請聯絡主辦人檢查。',
+    STORAGE_BUSY:'目前有其他人正在儲存，請稍後再重試。',
+    GOOGLE_QUOTA:'Google 服務暫時達到使用額度，請稍後重試。',
+    GOOGLE_UNAVAILABLE:'Google 儲存服務暫時無法處理，請稍後重試。'
+  };
+  // Never log raw exceptions: spreadsheet IDs, passwords or cell contents can occur in them.
+  const frames=[];const pattern=/^\s*at\s+([A-Za-z0-9_.$<>]+)\s*\([^():\n]+:(\d+)(?::\d+)?\)/gm;
+  let match;while((match=pattern.exec(String(error&&error.stack||'')))&&frames.length<5)frames.push({fn:match[1],line:Number(match[2])});
+  console.error(JSON.stringify({code:code,sheet:error&&error.storageSheet||'',row:error&&error.storageRow||0,frames:frames}));
+  return {code:code,error:(messages[code]||messages.GOOGLE_UNAVAILABLE)+'（'+code+'）'};
+}
+// Owner-only editor diagnostic: run from Apps Script, never exposed as a Web app action.
+// Read-only; prints status and row numbers only, never passwords, names or clue contents.
+function diagnoseStorage(){
+  const report=[];
+  try{
+    withLock_(function(){
+      const book=book_();report.push({check:'試算表存取',ok:true});
+      let entries;
+      try{entries=replyEntries_(book.getSheetByName(REPLIES));report.push({check:'線索資料',ok:true});}
+      catch(error){const result=publicStorageError_(error);report.push({check:'線索資料',ok:false,code:result.code,row:error.storageRow||0});}
+      let state;
+      try{state=readNameRegistry_(book.getSheetByName(IDENTITIES));report.push({check:'名字分配資料',ok:true});}
+      catch(error){const result=publicStorageError_(error);report.push({check:'名字分配資料',ok:false,code:result.code,row:error.storageRow||0});}
+      if(entries&&state){
+        const pending=latestEntries_(entries).filter(function(e){return validId_(e.record.participantId)&&!state.registry.has(e.record.participantId);});
+        const remaining=namePool_().length-state.registry.size-pending.length;
+        report.push({check:'名字剩餘容量',ok:remaining>0,code:remaining>0?'OK':'NAME_POOL_FULL'});
+      }
+      const ledger=book.getSheetByName(SUBMISSIONS);
+      if(ledger)submissionIds_(ledger);
+      report.push({check:'提交紀錄讀取',ok:true});
+    });
+  }catch(error){const result=publicStorageError_(error);report.push({check:'Google 儲存存取',ok:false,code:result.code});}
+  console.log(JSON.stringify(report));return report;
+}
 
 function setup() {
   const account = Session.getEffectiveUser().getEmail();
@@ -111,7 +171,7 @@ function setup() {
 }
 
 function doGet() {
-  return reply_({service: 'christmas-gift-clues', ready: !!PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID'), features:{participantNames:true,drawing:true,redraw:true,adminManagement:true,latestClueOnly:true,uniqueParticipantNames:true,nameCapacity:50}});
+  return reply_({service: 'christmas-gift-clues', ready: !!PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID'), features:{participantNames:true,drawing:true,redraw:true,adminManagement:true,latestClueOnly:true,uniqueParticipantNames:true,nameCapacity:50,storageDiagnostics:true}});
 }
 
 function doPost(event) {
@@ -136,7 +196,7 @@ function doPost(event) {
     return sendSummary_(body);
   } catch (error) {
     if(error && error.message==='NAME_POOL_FULL')return reply_({error:'50 個匿名名字已全部分配，請聯絡主辦人增加名額。'},409);
-    return reply_({error:'Google 服務暫時無法處理，請稍後重試；已儲存的回覆不會消失。'},503);
+    return reply_(publicStorageError_(error),503);
   }
 }
 
@@ -241,8 +301,18 @@ function findRow_(sheet,id) {
   return index<0?0:index+2;
 }
 function replyEntries_(sheet) {
+  if(!sheet)throw storageError_('SHEET_MISSING',REPLIES);
   if(sheet.getLastRow()<2)return [];
-  return sheet.getRange(2,5,sheet.getLastRow()-1,1).getValues().map(function(row,index){return {row:index+2,record:JSON.parse(row[0])};});
+  const entries=[];
+  sheet.getRange(2,1,sheet.getLastRow()-1,6).getValues().forEach(function(row,index){
+    // Empty physical rows are normal after manual clearing; keep their original row numbers.
+    if(row.every(emptyCell_))return;
+    let record;
+    try{record=JSON.parse(row[4]);}catch(_){throw storageError_('REPLIES_JSON',REPLIES,index+2);}
+    if(!record||typeof record!=='object'||Array.isArray(record)||typeof record.id!=='string'||!record.id||typeof record.initials!=='string'||typeof record.adjectives!=='string'||typeof record.createdAt!=='string'||!Number.isFinite(Date.parse(record.createdAt)))throw storageError_('REPLIES_FORMAT',REPLIES,index+2);
+    entries.push({row:index+2,record:record});
+  });
+  return entries;
 }
 function latestEntries_(entries) {
   const latest=new Map();
@@ -286,7 +356,7 @@ function latestJob_() {
   if (row[1]==='sending'&&Date.now()-new Date(row[2]).getTime()>10*60*1000) {row[1]='unknown';sheet.getRange(last,2).setValue('unknown');}
   return jobFromRow_(row);
 }
-function withLock_(fn) { const lock=LockService.getScriptLock();lock.waitLock(20000);try{return fn();}finally{lock.releaseLock();} }
+function withLock_(fn) { const lock=LockService.getScriptLock();try{lock.waitLock(20000);}catch(_){throw storageError_('STORAGE_BUSY');}try{return fn();}finally{lock.releaseLock();} }
 function reply_(value,status) { return ContentService.createTextOutput(JSON.stringify(Object.assign({httpStatus:status||200},value))).setMimeType(ContentService.MimeType.JSON); }
 
 

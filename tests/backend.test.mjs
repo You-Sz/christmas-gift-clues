@@ -13,11 +13,11 @@ function harness(){
   sheets.set(name,s);return s;
  }
  sheet('禮物線索',['id','initials','adjectives','time','raw']);sheet('寄信紀錄',['id','status','created','sent','count']);
- const messages=[];let fail=false;let quota=100;
+ const messages=[];const logs=[];let fail=false;let quota=100;
  const propertyValues={SPREADSHEET_ID:"private-sheet",ADMIN_KEY_HASH:crypto.createHash("sha256").update(key).digest("hex")};
- const ctx={console,PropertiesService:{getScriptProperties:()=>({getProperty:n=>propertyValues[n],setProperty:(n,v)=>{propertyValues[n]=v;}})},SpreadsheetApp:{openById:()=>({getSheetByName:n=>sheets.get(n),insertSheet:n=>sheet(n,null)}),flush:()=>{}},LockService:{getScriptLock:()=>({waitLock(){},releaseLock(){}})},Utilities:{getUuid:()=>crypto.randomUUID(),DigestAlgorithm:{SHA_256:'sha256'},Charset:{UTF_8:'utf8'},computeDigest:(_,s)=>[...crypto.createHash('sha256').update(s).digest()],formatDate:d=>d.toISOString(),newBlob:s=>({getBytes:()=>Buffer.from(s)})},MailApp:{getRemainingDailyQuota:()=>quota,sendEmail:m=>{messages.push(m);if(fail)throw new Error('simulated uncertain outcome');}},ContentService:{MimeType:{JSON:'json'},createTextOutput:text=>({setMimeType:()=>JSON.parse(text)})}};
+ const ctx={console:{log:s=>logs.push(s),error:s=>logs.push(s)},PropertiesService:{getScriptProperties:()=>({getProperty:n=>propertyValues[n],setProperty:(n,v)=>{propertyValues[n]=v;}})},SpreadsheetApp:{openById:()=>({getSheetByName:n=>sheets.get(n),insertSheet:n=>sheet(n,null)}),flush:()=>{}},LockService:{getScriptLock:()=>({waitLock(){},releaseLock(){}})},Utilities:{getUuid:()=>crypto.randomUUID(),DigestAlgorithm:{SHA_256:'sha256'},Charset:{UTF_8:'utf8'},computeDigest:(_,s)=>[...crypto.createHash('sha256').update(s).digest()],formatDate:d=>d.toISOString(),newBlob:s=>({getBytes:()=>Buffer.from(s)})},MailApp:{getRemainingDailyQuota:()=>quota,sendEmail:m=>{messages.push(m);if(fail)throw new Error('simulated uncertain outcome');}},ContentService:{MimeType:{JSON:'json'},createTextOutput:text=>({setMimeType:()=>JSON.parse(text)})}};
  vm.createContext(ctx);vm.runInContext(source,ctx);
- return {ctx,sheets,messages,post:b=>ctx.doPost({postData:{contents:JSON.stringify(b)}}),fail:()=>{fail=true;},noQuota:()=>{quota=0;}};
+ return {ctx,sheets,messages,logs,post:b=>ctx.doPost({postData:{contents:JSON.stringify(b)}}),fail:()=>{fail=true;},noQuota:()=>{quota=0;}};
 }
 const response={participantId:'abc12345-2222-4444-8888-123456789abc',name:'頭上長香菇的吉伊卡哇・ABC12345',id:'cc15e2d5-e482-49c3-8abc-a84b713218bb',initials:'ㄇ ㄎ ㄅ',adjectives:'柔軟',action:'submit',website:''};
 const mailId='c31bc2f0-2222-4444-8888-867a658cf252';
@@ -314,4 +314,53 @@ test('collision migration preserves saved recipient assignments and synchronizes
  assert.deepEqual(current.pairs.map(p=>[p.giver.id,p.recipient.id]),initial.pairs.map(p=>[p.giver.id,p.recipient.id]));
  assert.equal(new Set(current.pairs.map(p=>h.ctx.visibleName_(p.giver.name))).size,3);
  assert.equal(h.sheets.get('交換禮物抽籤').data.length,4);
+});
+
+
+test('empty sheet rows do not block allocation or submission, and cleanup keeps correct physical rows',()=>{
+ const h=harness();const first=addEntrant(h,1);
+ h.sheets.get('禮物線索').appendRow(['','','','','','']);
+ h.sheets.get('匿名名字分配').appendRow(['','']);
+ const second=addEntrant(h,2);
+ assert.equal(h.post({action:'allocateParticipant',participantId:first.participantId}).httpStatus,200);
+ assert.equal(h.post({action:'list',adminKey:key}).clues.length,2);
+ assert.equal(h.post({action:'deleteClue',adminKey:key,id:second.id}).deleted,true);
+ const left=h.post({action:'list',adminKey:key}).clues;
+ assert.equal(left.length,1);assert.equal(left[0].id,first.id);
+ assert.equal(h.post({...first,id:crypto.randomUUID(),adjectives:'更新後'}).httpStatus,200);
+ assert.equal(h.post({action:'list',adminKey:key}).clues[0].adjectives,'更新後');
+});
+
+test('damaged nonempty rows are preserved and errors identify their category without disclosing data',()=>{
+ const h=harness();h.post(response);
+ const marker='private-cell-content-never-log';
+ h.sheets.get('禮物線索').appendRow(['broken','ㄇ',marker,'','{'+marker]);
+ const before=JSON.stringify(h.sheets.get('禮物線索').data);
+ const result=h.post({action:'allocateParticipant',participantId:crypto.randomUUID()});
+ assert.equal(result.httpStatus,503);assert.equal(result.code,'REPLIES_JSON');
+ assert.equal(JSON.stringify(h.sheets.get('禮物線索').data),before);
+ assert.ok(!JSON.stringify(result).includes(marker));assert.ok(!h.logs.join('').includes(marker));
+ assert.ok(h.logs.some(text=>text.includes('REPLIES_JSON')&&text.includes('3')));
+ const report=h.ctx.diagnoseStorage();assert.ok(report.some(check=>check.code==='REPLIES_JSON'&&check.row===3));
+ assert.equal(JSON.stringify(h.sheets.get('禮物線索').data),before);
+});
+
+test('read-only owner diagnosis works before first allocation and reports broken name records',()=>{
+ const h=harness();const before=JSON.stringify([...h.sheets].map(([name,s])=>[name,s.data]));
+ const healthy=h.ctx.diagnoseStorage();assert.ok(healthy.every(check=>check.ok));
+ assert.equal(JSON.stringify([...h.sheets].map(([name,s])=>[name,s.data])),before);
+ assert.equal(h.messages.length,0);assert.equal(h.post({action:'diagnoseStorage'}).httpStatus,400);
+ const first=addEntrant(h,1);
+ h.sheets.get('匿名名字分配').appendRow([first.participantId,first.name]);
+ const report=h.ctx.diagnoseStorage();assert.ok(report.some(check=>check.code==='NAMES_DUPLICATE'&&check.row===3));
+ const result=h.post({action:'allocateParticipant',participantId:crypto.randomUUID()});
+ assert.equal(result.code,'NAMES_DUPLICATE');assert.ok(!JSON.stringify(result).includes(first.name));
+ assert.ok(!h.logs.join('').includes(key));assert.ok(!h.logs.join('').includes(first.name));
+});
+
+test('waiting for another writer produces a retryable busy error and no reservation',()=>{
+ const h=harness();h.ctx.LockService.getScriptLock=()=>({waitLock(){throw new Error('timeout');},releaseLock(){assert.fail('unacquired lock');}});
+ const result=h.post({action:'allocateParticipant',participantId:crypto.randomUUID()});
+ assert.equal(result.httpStatus,503);assert.equal(result.code,'STORAGE_BUSY');
+ assert.equal(h.sheets.has('匿名名字分配'),false);
 });
